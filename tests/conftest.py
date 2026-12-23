@@ -1,4 +1,6 @@
 import asyncio
+import sqlite3
+from contextlib import closing, contextmanager
 
 import pytest
 from mcp import Client
@@ -16,6 +18,7 @@ h q[0];
 cx q[0],q[1];
 measure q -> c;
 """
+GARNET = "braket/iqm_garnet"
 KEY = "eo_test_" + "A" * 43
 
 
@@ -68,10 +71,44 @@ def assistant(tmp_path, router, monkeypatch):
             "EIGENORBIT_MCP_MAX_USD_PER_JOB": per_job,
             "EIGENORBIT_MCP_MAX_USD_PER_DAY": per_day,
             "EIGENORBIT_MCP_ALLOW_IBM": "1" if allow_ibm else "",
-            "XDG_STATE_HOME": str(tmp_path),
+            "EIGENORBIT_MCP_STATE_DIR": str(tmp_path),
         }
         if api_key:
             env["EIGENORBIT_ROUTER_API_KEY"] = api_key
         return Assistant(create_server(Settings.from_env(env)), elicit)
 
     return make
+
+
+def estimate(a, *, qasm=BELL, device=GARNET, shots=10):
+    return a.call("estimate", qasm=qasm, device=device, shots=shots)
+
+
+def run(a, quote, **changed):
+    keys = ("confirmation", "device", "shots", "price_usd")
+    return a.call("run_job", **{key: quote[key] for key in keys} | changed)
+
+
+@contextmanager
+def record(tmp_path):
+    """The record of the runs, closed again: Windows does not delete an open file."""
+    path = tmp_path / "runs.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        yield db
+
+
+def age(tmp_path, hours):
+    """Move every stored run back in time."""
+    with record(tmp_path) as db:
+        db.execute(
+            "UPDATE runs SET created = created - ?, reserved = reserved - ?",
+            [hours * 3600] * 2,
+        )
+
+
+def answering(answers, seen):
+    async def callback(context, params):
+        seen.append(params.message)
+        return answers.pop(0)
+
+    return callback

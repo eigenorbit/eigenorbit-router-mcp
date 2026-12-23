@@ -10,6 +10,7 @@ import numpy as np
 from eigenkit import Circuit
 from eigenkit.core.ir import CircuitSpec
 from eigenkit.interop import ConversionError, from_qasm
+from eigenorbit_router_client import TermsWarning
 from mcp.server.mcpserver.exceptions import ToolError
 
 
@@ -42,7 +43,12 @@ def read_circuit(qasm: str) -> tuple[CircuitSpec, list[str]]:
             "The circuit measures or resets a qubit in the middle of the circuit. Only "
             "circuits that are measured once, at the end, can run here."
         )
-    return spec, [str(warning.message) for warning in caught]
+    # The client warns about new terms, and it may do so in another thread right now.
+    return spec, [
+        str(warning.message)
+        for warning in caught
+        if not issubclass(warning.category, TermsWarning)
+    ]
 
 
 def simulate(spec: CircuitSpec, shots: int) -> dict[str, int]:

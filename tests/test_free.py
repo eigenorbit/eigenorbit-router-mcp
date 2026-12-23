@@ -116,7 +116,7 @@ def test_starts_as_a_command_over_stdio(tmp_path):
         command = StdioServerParameters(
             command=sys.executable,
             args=["-m", "eigenorbit_router_mcp.server"],
-            env={"XDG_STATE_HOME": str(tmp_path)},
+            env={"EIGENORBIT_MCP_STATE_DIR": str(tmp_path)},
         )
         async with Client(command) as client:
             return await client.call_tool("simulate", {"qasm": BELL, "shots": 10})

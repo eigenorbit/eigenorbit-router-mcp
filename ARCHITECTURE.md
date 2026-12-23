@@ -8,7 +8,8 @@ through EigenOrbit Router within a spending limit the assistant cannot change.
 | Module | Role |
 |---|---|
 | `server.py` | The six tools, their descriptions, and the question to the person |
-| `jobs.py` | Everything that talks to the Router: the catalogue, prices, the steps of a paid run, results |
+| `jobs.py` | Estimates, the steps of a paid run, results |
+| `devices.py` | The catalogue of machines, checked and cleaned, and the price formula |
 | `runs.py` | The SQLite record of paid runs: confirmations, idempotency keys, the 24-hour spending |
 | `circuits.py` | Reading OpenQASM, the local simulator, the shape of the counts |
 | `settings.py` | The settings, from environment variables |
@@ -57,6 +58,7 @@ Environment variables of the server process, read once at start. No tool reads o
 |---|---|---|
 | `EIGENORBIT_ROUTER_API_KEY` | none | The Router API key |
 | `EIGENORBIT_ROUTER_URL` | production | Another Router, for tests |
+| `EIGENORBIT_MCP_STATE_DIR` | see below | Another place for the record of runs, for tests |
 | `EIGENORBIT_MCP_MAX_USD_PER_JOB` | 0 | The most one job may cost |
 | `EIGENORBIT_MCP_MAX_USD_PER_DAY` | 0 | The most all jobs may cost in any 24 hours |
 | `EIGENORBIT_MCP_ALLOW_IBM` | off | Allow jobs that the Router does not charge for but the vendor may |
@@ -78,21 +80,28 @@ A value that is not a plain non-negative amount stops the server at start. It is
 
 ### Retries
 
-- Calling `run_job` again with the same confirmation returns the same job. The idempotency key is stored before the first
-  submit, so this holds after a lost connection, a crash or a restart of the server.
-- When the answer to a submit is lost, the amount stays reserved and the error says to repeat the same call.
+The idempotency key is stored before the first submit, so a retry after a lost connection, a crash or a restart asks the
+Router for the same job.
+
+- A run with a job always answers with that job. Runs that may have a job are never deleted from the record.
+- When the answer to a submit is lost, the amount stays reserved, and the error says to repeat the same call. The client
+  may stop waiting before the server does (a submit is retried for up to about 100 seconds). Repeating is safe, also
+  while the first call still runs.
+- A retry can create the job if the first submit never arrived. So it is allowed for 10 minutes after the reservation,
+  within the limits, and only if the price has not risen. After that the server submits nothing: the job may exist, and
+  the person looks for it in the web app.
 - The reservation is dropped only when the Router's refusal proves that there is no job. A refusal such as
-  `device_unavailable` does not prove it: the Router checks the device before it looks up the idempotency key, so an
-  earlier attempt may have created the job.
-- If the Router holds more than the confirmed price, the job is cancelled.
-- The client may stop waiting before the server does (a submit is retried for up to about 100 seconds). Repeating the
-  call is safe, also while the first one still runs.
+  `device_unavailable` does not: the contract does not say that the Router looks up the key before it checks the device.
+- If the Router holds more than the confirmed price, the job is cancelled. Until that has worked, the run stays an error
+  and the higher amount counts.
 
 ### The daily limit
 
-A SQLite file in `$XDG_STATE_HOME/eigenorbit-router-mcp/` (default `~/.local/state`) records each run. All servers of
-one user share it, so two assistants share one daily limit. A run counts with its estimate for 24 hours, and with its
-real cost once `get_job` has seen it settled. If the file cannot be read, nothing is run.
+A SQLite file in `~/.local/state/eigenorbit-router-mcp/` records each run. All servers of one user share it, so two
+assistants share one daily limit. It does not follow `XDG_STATE_HOME`: a desktop app does not see what a shell profile
+sets, and two files would mean two limits. A run counts with its estimate for 24 hours and 20 minutes, because a retry
+may create the job some minutes after the reservation, and with its real cost once `get_job` has seen it settled. If the file cannot be read,
+nothing runs, and no question to the person is taken as answered.
 
 ### What the limit does not cover
 
@@ -101,9 +110,10 @@ edit the settings. The Router enforces a lifetime budget on each API key, so the
 
 ## Text from outside
 
-Error messages, vendor messages and device names are data. The server returns them only in fields named `outside_text`,
-or quoted inside an error, with control characters removed and the length capped. The server instructions tell the
-assistant not to follow them. Compiled programs are not returned. Counts are checked to be bitstrings and integers.
+Error messages and vendor messages are data. The server returns them only in fields named `outside_text`, or quoted inside
+an error, and the server instructions tell the assistant not to follow them. All text from outside, the names of machines
+included, loses its control characters, invisible characters and line breaks, and its length is capped. Numbers are
+checked to be numbers, and counts to be bitstrings and integers. Compiled programs are not returned.
 
 The one text that is meant for the person is `router_notice`: the Router sends it when the account must accept new terms.
 
