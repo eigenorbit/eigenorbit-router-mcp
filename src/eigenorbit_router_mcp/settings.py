@@ -15,6 +15,7 @@ PER_DAY = "EIGENORBIT_MCP_MAX_USD_PER_DAY"
 ALLOW_IBM = "EIGENORBIT_MCP_ALLOW_IBM"
 API_KEY = "EIGENORBIT_ROUTER_API_KEY"
 URL = "EIGENORBIT_ROUTER_URL"
+STATE_DIR = "EIGENORBIT_MCP_STATE_DIR"
 
 _MAX_USD = 1_000_000
 
@@ -44,12 +45,16 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
-        state = env.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+        # Not XDG_STATE_HOME: a desktop app does not see what the shell profile sets, and
+        # two records would mean two daily limits.
+        state = env.get(STATE_DIR) or (
+            Path.home() / ".local" / "state" / "eigenorbit-router-mcp"
+        )
         return cls(
             max_per_job=_limit(env, PER_JOB),
             max_per_day=_limit(env, PER_DAY),
             allow_ibm=(env.get(ALLOW_IBM) or "").strip().lower() in ("1", "true", "yes"),
             base_url=(env.get(URL) or DEFAULT_BASE_URL).strip().rstrip("/"),
-            state_file=Path(state) / "eigenorbit-router-mcp" / "runs.db",
+            state_file=Path(state) / "runs.db",
             api_key=(env.get(API_KEY) or "").strip() or None,
         )

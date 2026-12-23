@@ -2,49 +2,20 @@
 
 import os
 import re
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
 
 import pytest
 from mcp import Client
 from mcp.types import ElicitResult
 
-from conftest import BELL, ToolFailed
+from conftest import BELL, GARNET, ToolFailed, age, answering, estimate, record, run
 
 
-GARNET = "braket/iqm_garnet"
 GHZ = (
     BELL.replace("q[2]", "q[3]")
     .replace("c[2]", "c[3]")
     .replace("measure", "cx q[1],q[2];measure")
 )
-
-
-def estimate(a, *, qasm=BELL, device=GARNET, shots=10):
-    return a.call("estimate", qasm=qasm, device=device, shots=shots)
-
-
-def run(a, quote, **changed):
-    keys = ("confirmation", "device", "shots", "price_usd")
-    return a.call("run_job", **{key: quote[key] for key in keys} | changed)
-
-
-@contextmanager
-def record(tmp_path):
-    """The record of the runs, closed again: Windows does not delete an open file."""
-    path = tmp_path / "eigenorbit-router-mcp" / "runs.db"
-    with closing(sqlite3.connect(path)) as db, db:
-        yield db
-
-
-def age(tmp_path, hours):
-    """Move every stored run back in time."""
-    with record(tmp_path) as db:
-        db.execute(
-            "UPDATE runs SET created = created - ?, reserved = reserved - ?",
-            [hours * 3600] * 2,
-        )
 
 
 # The whole way
@@ -162,6 +133,15 @@ def test_a_machine_priced_by_the_minute_is_refused(assistant):
         estimate(assistant(), device="braket/sv1")
 
 
+def test_a_price_by_the_minute_is_refused_even_next_to_a_fee(assistant, router):
+    router.devices["braket/sv1"]["price"] |= {
+        "task_fee_usd_micro": 0,
+        "per_shot_usd_micro": 0,
+    }
+    with pytest.raises(ToolFailed, match="no device"):
+        estimate(assistant(), device="braket/sv1")
+
+
 def test_an_ibm_machine_needs_its_own_permission(assistant, router):
     quote = estimate(assistant(), device="ibm/ibm_fez")
     assert quote["can_run"] is False
@@ -174,7 +154,7 @@ def test_an_ibm_machine_needs_its_own_permission(assistant, router):
 def test_an_unreadable_state_file_stops_paid_jobs(assistant, router, tmp_path):
     a = assistant()
     quote = estimate(a)
-    (tmp_path / "eigenorbit-router-mcp" / "runs.db").write_bytes(b"not a database" * 100)
+    (tmp_path / "runs.db").write_bytes(b"not a database" * 100)
     with pytest.raises(ToolFailed, match="spending record"):
         run(a, quote)
     assert router.submits == []
@@ -226,14 +206,6 @@ def test_a_job_the_router_would_reject_gets_no_confirmation(assistant, router):
     quote = estimate(assistant())
     assert quote["can_run"] is False
     assert "insufficient_balance" in quote["reason"]
-
-
-def answering(answers, seen):
-    async def callback(context, params):
-        seen.append(params.message)
-        return answers.pop(0)
-
-    return callback
 
 
 def test_the_person_is_asked_directly_when_the_client_can(assistant, router):
@@ -452,7 +424,7 @@ def test_the_jobs_need_a_key(assistant, router):
 def test_only_the_person_can_read_the_record(assistant, tmp_path):
     a = assistant()
     run(a, estimate(a))
-    path = tmp_path / "eigenorbit-router-mcp" / "runs.db"
+    path = tmp_path / "runs.db"
     assert path.stat().st_mode & 0o077 == 0
 
 

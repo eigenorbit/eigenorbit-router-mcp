@@ -79,9 +79,11 @@ class FakeRouter:
         self.would_reject_reason = None
         self.terms_notice = None  # the EO-Terms-Notice header of an estimate
         self.lose_answers = 0  # drop the connection after creating the job
-        self.refuse_submit = (
-            None  # (http status, code), answered before the idempotency lookup
-        )
+        self.corrupt_answers = 0  # answer with a body that cannot be decompressed
+        self.rejections = {}  # idempotency key -> the stored refusal of a balance check
+        self.refuse_cancel = None  # (http status, code)
+        # (http status, code), answered before the idempotency lookup
+        self.refuse_submit = None
 
     def price(self, body):
         p = self.devices[body["device"]]["price"]
@@ -152,7 +154,11 @@ class FakeRouter:
                 key = self.headers["Idempotency-Key"]
                 router.submits.append(key)
                 if router.refuse_submit:
+                    if router.refuse_submit[0] == 402:
+                        router.rejections[key] = router.refuse_submit
                     return self._refuse(*router.refuse_submit)
+                if key in router.rejections:
+                    return self._refuse(*router.rejections[key])
                 known = key in router.jobs
                 if not known:
                     job_id = str(uuid.uuid4())
@@ -174,12 +180,19 @@ class FakeRouter:
                     router.lose_answers -= 1
                     self.close_connection = True
                     return self.connection.close()
+                if router.corrupt_answers:
+                    router.corrupt_answers -= 1
+                    return self._send(202, {}, {"Content-Encoding": "gzip"})
                 self._send(200 if known else 202, router.jobs[key])
 
             def _job(self, job_id, action=None):
                 job = next((j for j in router.jobs.values() if j["id"] == job_id), None)
                 if job is None:
                     return self._refuse(404, "job_not_found")
+                if action == "cancel" and router.corrupt_answers:
+                    return self._send(202, {}, {"Content-Encoding": "gzip"})
+                if action == "cancel" and router.refuse_cancel:
+                    return self._refuse(*router.refuse_cancel)
                 if action == "cancel":
                     job.update(
                         status="cancelled", billing="released", actual_cost_usd_micro=0

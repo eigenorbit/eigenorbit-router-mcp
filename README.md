@@ -122,13 +122,15 @@ every result, qubit 0 is the leftmost bit; Qiskit writes it rightmost.
 
 - **The limits are yours.** They are settings of the server, and no tool changes them.
 - **Nothing runs without a price.** A run needs a confirmation from an estimate. It
-  is valid for 10 minutes, and only for that circuit, machine, number of shots and
-  price.
+  must start within 10 minutes, and only with that circuit, machine, number of shots
+  and price.
 - **You are asked.** If your assistant supports questions from MCP servers, the
   server asks you directly before it pays. Otherwise the approval window of the
   assistant shows the machine, the shots and the price, so do not let `run_job` run
   without asking.
-- **A retry never pays twice**, even after a lost connection or a restart.
+- **A retry never pays twice**, even after a lost connection or a restart. When it is
+  too late to find out by itself whether a job exists, the server runs nothing and
+  sends you to your list of jobs.
 - **The price is known before the run.** Cloud simulators priced by the minute are
   left out, because they can cost more than the estimate.
 
@@ -140,8 +142,8 @@ Router enforces it.
 
 `simulate` sends nothing. Without a key, `estimate` only downloads the public price
 list. With a key, `estimate` and `run_job` send the circuit to EigenOrbit Router. The
-record of your runs stays in `~/.local/state/eigenorbit-router-mcp/`, and a circuit is
-removed from it once its job exists.
+record of your runs (machine, shots, price, job ID) stays in
+`~/.local/state/eigenorbit-router-mcp/`. A circuit is erased from it once its job exists.
 
 ## Support
 

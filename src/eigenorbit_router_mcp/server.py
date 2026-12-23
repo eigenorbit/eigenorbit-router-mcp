@@ -139,8 +139,9 @@ def create_server(settings: Settings) -> MCPServer:
         """Run an estimated job on a real quantum machine. THIS SPENDS THE PERSON'S MONEY.
 
         Call it only after the person has said yes to this machine, these shots and this
-        price. Returns the job ID at once. If a call fails or times out, repeat it with
-        the same `confirmation`: that returns the same job and never pays twice.
+        price. Returns the job ID at once. If a call fails or times out, repeat it within
+        10 minutes with the same `confirmation`: that returns the same job and never pays
+        twice.
         """
         approved = isinstance(approval, AcceptedElicitation) and approval.data.run
         return jobs.run(confirmation, device, shots, price_usd, approved=approved)

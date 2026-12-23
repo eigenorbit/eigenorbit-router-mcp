@@ -24,21 +24,20 @@ from eigenorbit_router_client._client import TERMS_NOTICE_HEADER, RouterHttpClie
 from eigenorbit_router_client._decode import decode_result
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import __version__
 from . import settings as names
 from ._text import outside, usd
 from .circuits import top_counts
+from .devices import METHOD, Machine, catalogue
 from .runs import VALID_SECONDS, OverDailyLimit, RecordError, Runs
 from .settings import Settings
 
 
-METHOD = "sample"
 UTM = "utm_source=eigenorbit-router-mcp&utm_medium=mcp"
 
 # Refusals of a submit that prove there is no job under its idempotency key: the Router
-# gives them only after it has looked the key up. It checks the device, the rate limit
-# and the API key before that, so those refusals say nothing about an earlier attempt
-# whose answer was lost.
+# promises never to give them to the retry of a job that exists. It does not promise that
+# for the device, the rate limit and the API key, so those refusals say nothing about an
+# earlier attempt whose answer was lost.
 NO_JOB = frozenset(
     {
         "insufficient_balance",
@@ -64,29 +63,6 @@ FIX_PAGE = {
 AGAIN = "Call `estimate` again."
 
 
-def total_price(price: dict[str, Any], shots: int) -> int:
-    """The Router's formula for a machine priced per task and per shot."""
-    cost = price["task_fee_usd_micro"] + shots * price["per_shot_usd_micro"]
-    return -(-cost * (10_000 + price["markup_bps"]) // 10_000)
-
-
-def price_text(price: dict[str, Any]) -> str:
-    """The price list entry of a machine, with the EigenOrbit fee included."""
-    markup = 1 + Decimal(price["markup_bps"]) / 10_000
-    task, shot = (
-        (price[key] * markup / 1_000_000).normalize()
-        for key in ("task_fee_usd_micro", "per_shot_usd_micro")
-    )
-    if not task and not shot:
-        return "no Router charge; the vendor bills your own account"
-    return f"${task:f} per job + ${shot:f} per shot"
-
-
-def _shot_range(device: dict[str, Any]) -> tuple[int, int]:
-    method = next(m for m in device["methods"] if m["method"] == METHOD)
-    return method["min_shots"], method["max_shots"]
-
-
 def _same_request(run: sqlite3.Row, device: str, shots: int, price_usd: str) -> bool:
     try:
         price = Decimal(price_usd.strip().removeprefix("$")) * 1_000_000
@@ -95,8 +71,12 @@ def _same_request(run: sqlite3.Row, device: str, shots: int, price_usd: str) -> 
     return (device, shots, price) == (run["device"], run["shots"], run["price"])
 
 
-def _expired(run: sqlite3.Row) -> bool:
-    return time.time() - run["created"] > VALID_SECONDS
+def _older_than_valid(moment: float) -> bool:
+    return time.time() - moment > VALID_SECONDS
+
+
+def _amount(value: Any) -> int | None:
+    return value if type(value) is int else None
 
 
 def _checked_id(job_id: str) -> str:
@@ -134,37 +114,19 @@ class Jobs:
     # What the tools call
 
     def list_devices(self) -> dict[str, Any]:
-        devices = []
-        for device in self._catalogue().values():
-            low, high = _shot_range(device)
-            devices.append(
-                {
-                    "device": outside(device["id"]),
-                    "name": outside(device["name"]),
-                    "qubits": device["qubits"],
-                    "status": outside(device["status"]),
-                    "open_now": device["available_now"],
-                    "hours_utc": [
-                        outside(f"{w['day']} {w['start_utc'][:5]}-{w['end_utc'][:5]}")
-                        for w in device["availability_windows"]
-                    ],
-                    "min_shots": low,
-                    "max_shots": high,
-                    "price": price_text(device["price"]),
-                }
-            )
+        machines = catalogue(self._settings.base_url).values()
         return {
-            "devices": devices,
+            "devices": [machine.describe() for machine in machines],
             "pricing": "The price depends on the shots. It does not depend on the circuit.",
             "limits": self._limits(),
             "free": "`simulate` runs up to 22 qubits on this computer at no cost",
         }
 
     def estimate(self, spec: CircuitSpec, device: str, shots: int) -> dict[str, Any]:
-        listed = self._checked_device(spec, device, shots)
+        machine = self._checked_machine(spec, device, shots)
         out = {"device": device, "shots": shots, "qubits": spec.n_qubits}
         if self._settings.api_key is None:
-            price = total_price(listed["price"], shots)
+            price = machine.price(shots)
             no_key = f"No API key: the person must set {names.API_KEY} for this server."
             return out | {
                 "price_usd": usd(price),
@@ -215,14 +177,12 @@ class Jobs:
         """
         if self._settings.api_key is None:
             return None
-        try:
+        with self._tool_errors():  # no record, no question: then nothing may run
             run = self._runs.find(confirmation)
-        except RecordError:
-            return None
         if (
             run is None
             or run["reserved"] is not None
-            or _expired(run)
+            or _older_than_valid(run["created"])
             or not _same_request(run, device, shots, price_usd)
         ):
             return None
@@ -249,13 +209,19 @@ class Jobs:
                 self._check_request(run, device, shots, price_usd)
                 if run["reserved"] is None:
                     self._check_first_submit(run, approved)
+                else:
+                    self._check_retry(run)
                 try:
                     run = self._runs.reserve(confirmation, self._settings.max_per_day)
                 except OverDailyLimit:
                     raise ToolError(self._over_daily_limit(run["price"])) from None
         if run is None:
             raise ToolError(f"This confirmation is not known. {AGAIN}")
-        job_id = run["job_id"] or self._submit(run)
+        job_id = run["job_id"]
+        if job_id is None:
+            job_id = self._submit(run)
+        elif run["charge"] > run["price"]:
+            self._cancel_too_expensive(job_id, run["price"])
         return {
             "job_id": job_id,
             "device": run["device"],
@@ -314,7 +280,7 @@ class Jobs:
         )
 
     def _check_first_submit(self, run: sqlite3.Row, approved: bool) -> None:
-        if _expired(run):
+        if _older_than_valid(run["created"]):
             self._runs.void(run["confirmation"])
             raise ToolError(f"This confirmation has expired. {AGAIN}")
         if not approved:
@@ -329,15 +295,35 @@ class Jobs:
         if refusal:
             raise ToolError(refusal)
 
+    def _check_retry(self, run: sqlite3.Row) -> None:
+        """Check a run whose submit got no clear answer.
+
+        The same submit finds its job, or creates it if there is none. So it must still
+        be what the person approved, and a refusal must not say that there is no job.
+        """
+        look = (
+            f"The job may exist: look for it at {self._page('jobs')} before you estimate "
+            "it again."
+        )
+        if _older_than_valid(run["reserved"]):
+            raise ToolError(f"It is too late to repeat this run. {look}")
+        if reason := self._not_allowed(run["price"]):
+            raise ToolError(f"{reason} {look}")
+        with self._tool_errors(self._unclear(run)):
+            price, _, _ = self._quote(json.loads(run["body"]))
+        if price > run["price"]:
+            raise ToolError(f"The price has risen to ${usd(price)}. {look}")
+
+    def _unclear(self, run: sqlite3.Row) -> str:
+        return (
+            "There is no clear answer, and the job may exist. Call `run_job` again within "
+            f"10 minutes with the same confirmation {run['confirmation']} and the same "
+            "values: it finds that job instead of paying for a second one. All jobs are "
+            f"at {self._page('jobs')}. The reason"
+        )
+
     def _submit(self, run: sqlite3.Row) -> str:
         """Submit a reserved run and return its job ID."""
-        confirmation = run["confirmation"]
-        unclear = (
-            "There is no clear answer, and the job may exist. Call `run_job` again with "
-            f"the same confirmation {confirmation} and the same values: it finds that job "
-            f"instead of paying for a second one. All jobs are at {self._page('jobs')}. "
-            "The reason"
-        )
         try:
             job = self._router.submit(
                 json.loads(run["body"]), idempotency_key=run["idempotency_key"]
@@ -347,18 +333,19 @@ class Jobs:
             if error.code in NO_JOB:
                 # If this fails, the amount stays reserved, which is the safe side.
                 with suppress(RecordError):
-                    self._runs.release(confirmation)
+                    self._runs.release(run["confirmation"])
                 raise self._router_error(
-                    error, "Nothing ran. EigenOrbit Router refused"
+                    error, "Nothing ran. EigenOrbit Router refused", AGAIN
                 ) from None
-            raise self._router_error(error, unclear) from None
-        except (TypeError, ValueError, AttributeError):
-            raise ToolError(f"{unclear}: the answer has no job ID.") from None
+            raise self._router_error(error, self._unclear(run)) from None
+        except Exception as error:
+            # Whatever went wrong, the job may exist, and the person must hear that.
+            raise ToolError(f"{self._unclear(run)}: {type(error).__name__}.") from None
+        held = _amount(job.get("estimate_usd_micro"))
         # The amount is reserved already, and the person needs the job ID.
         with suppress(RecordError):
-            self._runs.submitted(confirmation, job_id)
-        held = job.get("estimate_usd_micro")
-        if type(held) is not int or held > run["price"]:
+            self._runs.submitted(run, job_id, run["price"] if held is None else held)
+        if held is None or held > run["price"]:
             # The price rose between the last estimate and the submit.
             self._cancel_too_expensive(job_id, run["price"])
         return job_id
@@ -367,8 +354,9 @@ class Jobs:
         try:
             self._router.cancel(job_id)
             outcome = "It is being cancelled"
-        except RouterError as error:
-            outcome = f"It could not be cancelled ({outside(error.code, 64)})"
+        except Exception as error:  # whatever went wrong, name the job
+            reason = getattr(error, "code", None) or type(error).__name__
+            outcome = f"It could not be cancelled ({outside(reason, 64)})"
         raise ToolError(
             f"Job {job_id} costs more than the approved ${usd(approved_price)}. "
             f"{outcome}. Check it with `get_job` or at {self._page(f'jobs/{job_id}')}"
@@ -376,46 +364,23 @@ class Jobs:
 
     # The Router
 
-    def _catalogue(self) -> dict[str, dict[str, Any]]:
-        """The machines that run circuits at a price that is known before the run."""
-        try:
-            response = httpx.get(
-                f"{self._settings.base_url}/v1/devices",
-                headers={"User-Agent": f"eigenorbit-router-mcp/{__version__}"},
-                timeout=15,
-            )
-            response.raise_for_status()
-            return {
-                device["id"]: device
-                for device in response.json()["devices"]
-                if device["price"]["pricing_model"] == "task_plus_shot"
-                and any(m["method"] == METHOD for m in device["methods"])
-            }
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
-            raise ToolError(
-                "The device list of EigenOrbit Router cannot be read "
-                f"({type(error).__name__}). Try again in a minute. `simulate` works "
-                "without it."
-            ) from None
-
-    def _checked_device(
-        self, spec: CircuitSpec, device: str, shots: int
-    ) -> dict[str, Any]:
-        """The catalogue entry of `device`, once the circuit and the shots fit it."""
-        listed = self._catalogue().get(device)
-        if listed is None:
+    def _checked_machine(self, spec: CircuitSpec, device: str, shots: int) -> Machine:
+        """The machine `device`, once the circuit and the shots fit it."""
+        machine = catalogue(self._settings.base_url).get(device)
+        if machine is None:
             raise ToolError(
                 f"There is no device {outside(device, 64)!r} here. `list_devices` shows "
                 "the ones that can be used. Machines priced by the minute are left out, "
                 "because their charge can exceed the estimate."
             )
-        low, high = _shot_range(listed)
-        if not low <= shots <= high:
-            raise ToolError(f"{device} takes {low} to {high} shots.")
-        if spec.n_qubits > listed["qubits"]:
+        if not machine.min_shots <= shots <= machine.max_shots:
+            raise ToolError(
+                f"{device} takes {machine.min_shots} to {machine.max_shots} shots."
+            )
+        if spec.n_qubits > machine.qubits:
             raise ToolError(
                 f"The circuit has {spec.n_qubits} qubits and {device} has "
-                f"{listed['qubits']}."
+                f"{machine.qubits}."
             )
         supported = RouterBackend(
             RouterConfig(device=device)
@@ -424,7 +389,7 @@ class Jobs:
             raise ToolError(
                 f"{device} does not run these gates: {', '.join(sorted(unknown))}."
             )
-        return listed
+        return machine
 
     def _quote(self, body: dict[str, Any]) -> tuple[int, str | None, int]:
         """The price, why the Router would refuse the job now or None, and the balance."""
@@ -443,23 +408,25 @@ class Jobs:
 
     def _describe(self, job: dict[str, Any], job_id: str) -> dict[str, Any]:
         """The job for the assistant. A settled cost also updates the daily limit."""
-        out = {
+        out: dict[str, Any] = {
             "job_id": job_id,
             "status": outside(job.get("status"), 32),
             "device": outside(job.get("device"), 64),
-            "shots": job.get("shots"),
-            "price_usd": usd(job.get("estimate_usd_micro") or 0),
+            "shots": _amount(job.get("shots")),
             "job_page": self._page(f"jobs/{job_id}"),
         }
-        cost = job.get("actual_cost_usd_micro")
-        if type(cost) is int:
+        price = _amount(job.get("estimate_usd_micro"))
+        if price is not None:
+            out["price_usd"] = usd(price)
+        cost = _amount(job.get("actual_cost_usd_micro"))
+        if cost is not None:
             out["cost_usd"] = usd(cost)
             # If this fails, the estimate keeps counting, which is the safe side.
             with suppress(RecordError):
                 self._runs.settled(job_id, cost)
-        if job.get("ibm_usage_seconds") is not None:
-            out["ibm_usage_seconds"] = job["ibm_usage_seconds"]
-        if error := job.get("error"):
+        if type(usage := job.get("ibm_usage_seconds")) in (int, float):
+            out["ibm_usage_seconds"] = usage
+        if isinstance(error := job.get("error"), dict):
             out["error_code"] = outside(error.get("code"), 64)
             out["outside_text"] = outside(error.get("message"))
         return out
@@ -516,11 +483,15 @@ class Jobs:
             return ""
         return f" The person can fix it at {self._page(FIX_PAGE[code])}"
 
-    def _router_error(self, error: RouterError, before: str) -> ToolError:
-        return ToolError(
-            f"{before}: {outside(error.code, 64)}.{self._how_to_fix(error.code)} "
-            f"outside_text: {outside(error.message)!r}"
-        )
+    def _router_error(
+        self, error: RouterError, before: str, after: str = ""
+    ) -> ToolError:
+        parts = [
+            f"{before}: {outside(error.code, 64)}.{self._how_to_fix(error.code)}",
+            after,
+            f"outside_text: {outside(error.message)!r}",
+        ]
+        return ToolError(" ".join(filter(None, parts)))
 
     @contextmanager
     def _tool_errors(self, before: str = "EigenOrbit Router refused") -> Iterator[None]:
@@ -528,6 +499,8 @@ class Jobs:
             yield
         except RouterError as error:
             raise self._router_error(error, before) from None
+        except httpx.RequestError as error:
+            raise ToolError(f"{before}: {type(error).__name__}. Try again.") from None
         except RecordError as error:
             raise ToolError(
                 "The spending record cannot be used, so nothing was run. The person can "

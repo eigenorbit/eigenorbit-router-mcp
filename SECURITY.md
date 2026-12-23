@@ -30,8 +30,8 @@ model. These are security issues and belong in a private report:
   or twice;
 - a way to run a job after the person has declined it;
 - the API key in the answer of a tool, in the log or in a file;
-- text from a vendor or a job that reaches the assistant outside `outside_text` or a
-  quoted error message.
+- a message from a vendor or a job that reaches the assistant outside `outside_text` or a
+  quoted error, or any text from outside with hidden characters or line breaks.
 
 An assistant that can also run commands on the same computer can read the key and change
 the settings. That is a limit of any local server, not a vulnerability of this one. The
