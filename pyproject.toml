@@ -1,6 +1,6 @@
 [project]
 name = "eigenorbit-router-mcp"
-version = "0.0.0"
+version = "0.0.1"
 description = "Run quantum circuits from an AI assistant: free on your computer, or on real quantum machines through EigenOrbit Router within a spending limit."
 readme = "README.md"
 license = "Apache-2.0"
