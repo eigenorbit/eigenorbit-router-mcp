@@ -1,0 +1,53 @@
+name: latest-deps
+
+# Weekly canary: test the newest versions of the dependencies that pyproject.toml allows.
+# People install this package without the lockfile, so they get those versions first.
+
+on:
+  schedule:
+    # Mondays at 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: latest-deps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/_test.yml
+    with:
+      upgrade: true
+
+  report:
+    needs: test
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create latest-deps --color B60205 \
+            --description "Weekly latest-deps canary failed" 2>/dev/null || true
+          body="The weekly \`latest-deps\` canary failed: a dependency released a version that
+          breaks the tests under the ranges in \`pyproject.toml\`.
+
+          Run: $RUN
+
+          Reproduce it with \`uv lock --upgrade && uv sync && uv run pytest\`. Then exclude the
+          version or adapt the code."
+          existing=$(gh issue list --label latest-deps --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "latest-deps failed on $(date -u +%F)" --body "$body" \
+              --label latest-deps
+          fi

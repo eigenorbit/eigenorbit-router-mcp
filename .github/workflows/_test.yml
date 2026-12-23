@@ -1,0 +1,134 @@
+name: _test
+
+# Reusable: test the package and check what would be published. Called by `ci.yml`,
+# `release.yml` and `latest-deps.yml`. Not triggered directly: the leading underscore
+# is a convention to mark that.
+#
+# No test reaches the network: the router is replaced by tests/fake_router.py on a
+# local socket.
+
+on:
+  workflow_call:
+    inputs:
+      upgrade:
+        description: 'When true, test the newest versions that pyproject.toml allows
+          instead of the lockfile.'
+        type: boolean
+        default: false
+      coverage:
+        description: 'When true, upload the coverage data of one run.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ${{ matrix.os }}
+
+    # The steps are written for bash, and a Windows runner defaults to PowerShell.
+    defaults:
+      run:
+        shell: bash
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          # People run this server on their own computers, so one version each here.
+          - os: macos-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.13"
+
+    steps:
+      - name: Check-out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Upgrade the lockfile
+        if: inputs.upgrade
+        run: uv lock --upgrade
+
+      - name: Install package
+        # --locked: a lockfile that does not match pyproject.toml fails the run.
+        run: uv sync --locked
+
+      - name: Run pytest
+        run: uv run pytest --cov --cov-report=term
+
+      - name: Upload coverage data
+        if: inputs.coverage && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-data
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    # What a person gets: the wheel, installed with its dependencies from PyPI into a
+    # clean environment, and started as a command.
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check-out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Build the wheel and sdist
+        run: uv build
+
+      - name: Check the distribution metadata
+        run: uvx twine check --strict dist/*
+
+      - name: Install the wheel into a clean environment
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/clean"
+          uv pip install --python "$RUNNER_TEMP/clean/bin/python" dist/*.whl
+
+      - name: Simulate a circuit through the installed command
+        # -I and another directory: only the installed wheel can be imported.
+        working-directory: ${{ runner.temp }}
+        run: |
+          clean/bin/python -I - <<'EOF'
+          import asyncio
+          from mcp import Client, StdioServerParameters
+
+          BELL = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; h q[0]; cx q[0],q[1];'
+
+          async def main():
+              command = StdioServerParameters(command="clean/bin/eigenorbit-router-mcp")
+              async with Client(command) as client:
+                  result = await client.call_tool("simulate", {"qasm": BELL})
+              counts = result.structured_content["counts"]
+              assert set(counts) == {"00", "11"}, counts
+              print("ok", counts)
+
+          asyncio.run(main())
+          EOF

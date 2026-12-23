@@ -1,0 +1,108 @@
+[project]
+name = "eigenorbit-router-mcp"
+version = "0.0.0"
+description = "Run quantum circuits from an AI assistant: free on your computer, or on real quantum machines through EigenOrbit Router within a spending limit."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "EigenOrbit", email = "info@eigenorbit.com" }
+]
+requires-python = ">=3.12,<3.15"
+keywords = [
+    "mcp",
+    "model context protocol",
+    "quantum computing",
+    "quantum hardware",
+    "openqasm",
+    "eigenkit",
+    "braket",
+    "iqm",
+    "rigetti",
+    "ionq",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
+dependencies = [
+    # 1.5 is the first version with eigenkit.interop, the OpenQASM reader.
+    "eigenkit>=1.5,<2",
+    # RouterHttpClient is not exported, so a new minor version must not install.
+    "eigenorbit-router-client>=0.4.1,<0.5",
+    "httpx>=0.28,<1",
+    "mcp>=2.3,<3",
+    "numpy>=2.4,<3",
+    "pydantic>=2.12.4,<3",
+]
+
+[project.scripts]
+eigenorbit-router-mcp = "eigenorbit_router_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/eigenorbit/eigenorbit-router-mcp"
+Repository = "https://github.com/eigenorbit/eigenorbit-router-mcp"
+Issues = "https://github.com/eigenorbit/eigenorbit-router-mcp/issues"
+Changelog = "https://github.com/eigenorbit/eigenorbit-router-mcp/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.3.0",
+    "pytest>=9,<10",
+    "pytest-cov>=6.0",
+    "python-semantic-release>=10.7.0",
+    "ruff>=0.16.10",
+]
+
+[build-system]
+# 1.27 is the first hatchling that reads the PEP 639 `license` expression.
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eigenorbit_router_mcp"]
+
+[tool.semantic_release]
+version_toml = ["pyproject.toml:project.version"]
+allow_zero_version = true   # without it the first feat release is 1.0.0
+major_on_zero = false       # the first feat release is 0.1.0
+assets = ["uv.lock"]
+build_command = """
+    uv lock --upgrade-package "$PACKAGE_NAME"
+    uv build
+"""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The client warns about new terms; the server hands the same sentence to the person.
+filterwarnings = ["ignore::eigenorbit_router_client.TermsWarning"]
+
+[tool.coverage.run]
+source = ["src/eigenorbit_router_mcp"]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.ruff]
+line-length = 90
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["B", "C90", "E", "F", "W", "I"]
+ignore = ["E203", "E501", "E722", "E731", "B905", "C901"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["eigenorbit_router_mcp"]
+lines-after-imports = 2

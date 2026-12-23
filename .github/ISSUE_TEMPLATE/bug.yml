@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a problem with eigenorbit-router-mcp
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+        Never paste an API key here. For a security vulnerability, see [SECURITY.md](https://github.com/eigenorbit/eigenorbit-router-mcp/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What did you ask the assistant, what happened, and what did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: calls
+    attributes:
+      label: Tool calls
+      description: The tool that was called, its input, and its answer. Most clients can show them.
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: eigenorbit-router-mcp version
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: Assistant and its version
+      placeholder: "Cursor 3.1 / Claude Desktop 2.0 / VS Code 1.110"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Python version
+      placeholder: "macOS 27, Python 3.13"
+    validations:
+      required: true

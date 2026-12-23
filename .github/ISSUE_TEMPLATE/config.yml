@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/eigenorbit/eigenorbit-router-mcp/security/advisories/new
+    about: Report security issues privately, not in a public issue.
+  - name: A job, a charge or an account
+    url: https://github.com/eigenorbit/eigenorbit-router-mcp#support
+    about: Write to support, not in a public issue. Include the job ID.
