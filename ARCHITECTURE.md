@@ -1,6 +1,6 @@
 # Architecture
 
-A local MCP server that lets an assistant simulate a circuit for free, price it on real quantum machines, and run it
+An MCP server that lets an assistant simulate a circuit for free, price it on real quantum machines, and run it
 through EigenOrbit Router within a spending limit the assistant cannot change.
 
 ## Modules

@@ -22,7 +22,7 @@ keywords = [
     "ionq",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
@@ -74,7 +74,7 @@ packages = ["src/eigenorbit_router_mcp"]
 [tool.semantic_release]
 version_toml = ["pyproject.toml:project.version"]
 allow_zero_version = true   # without it the first feat release is 1.0.0
-major_on_zero = false       # the first feat release is 0.1.0
+major_on_zero = false       # a breaking change never makes 1.0.0; that is a decision
 assets = ["uv.lock"]
 build_command = """
     uv lock --upgrade-package "$PACKAGE_NAME"
