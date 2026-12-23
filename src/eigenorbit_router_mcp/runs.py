@@ -18,8 +18,9 @@ from typing import Any
 
 
 VALID_SECONDS = 10 * 60
-# A retry may create the job up to VALID_SECONDS after the amount was reserved.
-_COUNTED_SECONDS = 24 * 3600 + VALID_SECONDS
+# A retry may start VALID_SECONDS after the amount was reserved, and create the job some
+# minutes later. That job must count for a full day too.
+_COUNTED_SECONDS = 24 * 3600 + 2 * VALID_SECONDS
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -77,6 +78,10 @@ class Runs:
             db.execute(
                 "DELETE FROM runs WHERE reserved IS NULL AND created < ?",
                 [now - VALID_SECONDS],
+            )
+            # Too late to submit them again, so their circuits are not needed.
+            db.execute(
+                "UPDATE runs SET body = NULL WHERE reserved < ?", [now - VALID_SECONDS]
             )
             db.execute(
                 "INSERT INTO runs (confirmation, idempotency_key, device, shots, price,"
@@ -146,6 +151,30 @@ class Runs:
             db.execute(
                 "DELETE FROM runs WHERE confirmation = ? AND job_id IS NULL",
                 [confirmation],
+            )
+
+    def keep(self, run: sqlite3.Row) -> None:
+        """Make sure that a run without a clear answer is still in the record.
+
+        A parallel call with the same confirmation may have been refused, and then it
+        has released the run.
+        """
+        with self._transaction() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO runs (confirmation, idempotency_key, device, shots,"
+                " price, body, created, reserved, charge)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    run["confirmation"],
+                    run["idempotency_key"],
+                    run["device"],
+                    run["shots"],
+                    run["price"],
+                    run["body"],
+                    run["created"],
+                    run["reserved"],
+                    run["charge"],
+                ],
             )
 
     def submitted(self, run: sqlite3.Row, job_id: str, charge: int) -> None:

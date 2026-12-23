@@ -99,8 +99,8 @@ Router for the same job.
 
 A SQLite file in `~/.local/state/eigenorbit-router-mcp/` records each run. All servers of one user share it, so two
 assistants share one daily limit. It does not follow `XDG_STATE_HOME`: a desktop app does not see what a shell profile
-sets, and two files would mean two limits. A run counts with its estimate for 24 hours and the 10 minutes in which a
-retry may still create the job, and with its real cost once `get_job` has seen it settled. If the file cannot be read,
+sets, and two files would mean two limits. A run counts with its estimate for 24 hours and 20 minutes, because a retry
+may create the job some minutes after the reservation, and with its real cost once `get_job` has seen it settled. If the file cannot be read,
 nothing runs, and no question to the person is taken as answered.
 
 ### What the limit does not cover

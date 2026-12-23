@@ -65,6 +65,42 @@ def test_a_retry_respects_a_limit_that_was_lowered(assistant, router, unanswered
     assert router.jobs == {}
 
 
+def test_a_retry_respects_a_daily_limit_that_was_lowered(assistant, router, unanswered):
+    with pytest.raises(ToolFailed, match="24 hours.*/jobs"):
+        run(assistant(per_day="0"), unanswered)
+    assert router.jobs == {}
+
+
+def test_a_job_of_a_slow_retry_counts_for_a_full_day(assistant, tmp_path):
+    # The retry may start 10 minutes after the reservation and take minutes itself.
+    a = assistant(per_day="0.60")
+    run(a, estimate(a))
+    age(tmp_path, 24.25)
+    assert estimate(a)["can_run"] is False
+
+
+def test_a_refused_parallel_call_does_not_make_an_unanswered_run_unknown(
+    assistant, router, tmp_path
+):
+    a = assistant(per_day="0.60")
+    quote = estimate(a)
+    price, calls = router.price, []
+
+    def refuse_the_other_call_during_the_submit(body):
+        calls.append(body)
+        if len(calls) == 2:
+            Runs(tmp_path / "runs.db").release(quote["confirmation"])
+        return price(body)
+
+    router.price = refuse_the_other_call_during_the_submit
+    router.lose_answers = 4
+    with pytest.raises(ToolFailed, match="same confirmation"):
+        run(a, quote)
+    assert estimate(a)["can_run"] is False  # the amount still counts
+    assert run(a, quote)["job_id"] in router.bodies
+    assert len(router.jobs) == 1
+
+
 def test_the_next_day_the_confirmation_still_gives_the_same_job(
     assistant, router, tmp_path
 ):
@@ -139,6 +175,22 @@ def test_a_job_that_costs_too_much_stays_an_error_until_it_is_cancelled(
     assert job["status"] == "cancelled"
 
 
+def test_a_job_without_an_amount_stays_an_error_until_it_is_cancelled(assistant, router):
+    a = assistant()
+    quote = estimate(a)
+    price, calls = router.price, []
+
+    def missing_in_the_submit(body):
+        calls.append(body)
+        return price(body) if len(calls) == 1 else None
+
+    router.price = missing_in_the_submit
+    router.refuse_cancel = (409, "job_not_cancellable")
+    for _ in range(2):
+        with pytest.raises(ToolFailed, match="could not be cancelled"):
+            run(a, quote)
+
+
 def test_a_cancel_without_a_readable_answer_still_names_the_job(
     assistant, router, tmp_path
 ):
@@ -211,6 +263,16 @@ def test_nothing_of_the_circuit_is_left_in_the_record(assistant, tmp_path):
     assert b"0.123456789" not in (tmp_path / "runs.db").read_bytes()
 
 
+def test_the_circuit_of_an_unanswered_run_is_erased_when_it_is_too_late(
+    assistant, tmp_path, unanswered
+):
+    age(tmp_path, 0.2)
+    estimate(assistant())
+    with record(tmp_path) as db:
+        rows = db.execute("SELECT body IS NULL FROM runs WHERE reserved IS NOT NULL")
+        assert rows.fetchall() == [(1,)]
+
+
 # Odd or hostile text
 
 
@@ -226,6 +288,11 @@ def test_nothing_of_the_circuit_is_left_in_the_record(assistant, tmp_path):
         "\u202e",
         "\x1b",
         "\r\n",
+        "\u034f",
+        "\u115f\u1160\u3164\uffa0",  # blank letters
+        "\u17b4\u17b5",
+        "\u180b\u180f",
+        "\u2800",
     ],
 )
 def test_text_from_outside_has_no_hidden_characters(hidden):

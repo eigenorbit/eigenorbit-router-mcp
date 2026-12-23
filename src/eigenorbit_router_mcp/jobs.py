@@ -309,6 +309,8 @@ class Jobs:
             raise ToolError(f"It is too late to repeat this run. {look}")
         if reason := self._not_allowed(run["price"]):
             raise ToolError(f"{reason} {look}")
+        if self._runs.spent() > self._settings.max_per_day:  # this run is in it already
+            raise ToolError(f"{self._over_daily_limit(run['price'])} {look}")
         with self._tool_errors(self._unclear(run)):
             price, _, _ = self._quote(json.loads(run["body"]))
         if price > run["price"]:
@@ -337,15 +339,21 @@ class Jobs:
                 raise self._router_error(
                     error, "Nothing ran. EigenOrbit Router refused", AGAIN
                 ) from None
+            with suppress(RecordError):
+                self._runs.keep(run)
             raise self._router_error(error, self._unclear(run)) from None
         except Exception as error:
             # Whatever went wrong, the job may exist, and the person must hear that.
+            with suppress(RecordError):
+                self._runs.keep(run)
             raise ToolError(f"{self._unclear(run)}: {type(error).__name__}.") from None
         held = _amount(job.get("estimate_usd_micro"))
+        if held is None:
+            held = run["price"] + 1  # unknown, so not what the person approved
         # The amount is reserved already, and the person needs the job ID.
         with suppress(RecordError):
-            self._runs.submitted(run, job_id, run["price"] if held is None else held)
-        if held is None or held > run["price"]:
+            self._runs.submitted(run, job_id, held)
+        if held > run["price"]:
             # The price rose between the last estimate and the submit.
             self._cancel_too_expensive(job_id, run["price"])
         return job_id

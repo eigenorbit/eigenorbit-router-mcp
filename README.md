@@ -143,7 +143,8 @@ Router enforces it.
 `simulate` sends nothing. Without a key, `estimate` only downloads the public price
 list. With a key, `estimate` and `run_job` send the circuit to EigenOrbit Router. The
 record of your runs (machine, shots, price, job ID) stays in
-`~/.local/state/eigenorbit-router-mcp/`. A circuit is erased from it once its job exists.
+`~/.local/state/eigenorbit-router-mcp/`. A circuit is erased from it once its job exists, and one that never ran goes when you ask
+for another estimate more than 10 minutes later.
 
 ## Support
 
