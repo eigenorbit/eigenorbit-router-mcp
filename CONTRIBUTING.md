@@ -23,8 +23,12 @@ uv run pre-commit run --all-files
 No test reaches the network or costs money. `tests/fake_router.py` is a small router on a
 local socket, so the tests cover the real HTTP client, lost connections included.
 
-To try your copy in an assistant, connect it as described in [README.md](README.md), with
-the path of your checkout.
+To try your copy in an assistant, connect it with this command instead of `uvx
+eigenorbit-router-mcp`:
+
+```bash
+uv run --directory /path/to/your/checkout eigenorbit-router-mcp
+```
 
 ## Rules
 
@@ -60,9 +64,14 @@ workflow breaks either rule. Dependabot opens the pull requests that move a SHA.
 | `fix: ...`, `perf: ...` | patch |
 | `docs: ...`, `refactor: ...`, `chore: ...`, `ci: ...` | none |
 
+While the version is 0.x, a breaking change (`feat!: ...`) raises the minor version too.
+Nothing raises it to 1.0.0 by itself: that takes a change of `major_on_zero` in
+`pyproject.toml`.
+
 Merging never publishes a version. A maintainer cuts a release on purpose: Actions →
 **release** → **Run workflow** on `main`. It tests the tree again, then
 python-semantic-release bumps the version, updates `CHANGELOG.md`, tags `vX.Y.Z` and
 creates the GitHub release. The wheel and the sdist go to PyPI through Trusted Publishing,
 after a maintainer approves the `pypi` environment. Tick **prerelease** for a release
-candidate.
+candidate, or choose **bump** to raise the minor or the patch version whatever the commits
+say.

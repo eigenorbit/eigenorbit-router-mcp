@@ -4,14 +4,14 @@ The workflows are read as text, so the tests need no YAML parser.
 """
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 
 
-WORKFLOWS = sorted(
-    (Path(__file__).resolve().parent.parent / ".github" / "workflows").glob("*.yml")
-)
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 assert WORKFLOWS, "no workflow found: the tests below would pass without a check"
 
 every_workflow = pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
@@ -45,3 +45,16 @@ def test_the_release_token_is_scoped_and_minted_after_the_install():
     assert re.findall(r"^    permissions:\n((?:      .+\n)+)", job, re.M) == [
         "      contents: read\n"
     ]
+
+
+def test_no_release_can_become_1_0_0_by_itself():
+    # 1.0.0 is a decision, not the result of a commit message or of a click.
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    release = settings["tool"]["semantic_release"]
+    assert release["allow_zero_version"] is True
+    assert release["major_on_zero"] is False
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r"options: \[(.+)\]", workflow)[1] == "auto, minor, patch"
+    assert "--major" not in workflow

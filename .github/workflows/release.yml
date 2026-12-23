@@ -11,6 +11,13 @@ name: release
 on:
   workflow_dispatch:
     inputs:
+      bump:
+        # No `major`: 1.0.0 is a decision of its own. A breaking change raises the minor
+        # version while the version is 0.x (`major_on_zero` in pyproject.toml).
+        description: "What to raise; auto reads the commits"
+        type: choice
+        options: [auto, minor, patch]
+        default: auto
       prerelease:
         description: "Release candidate (X.Y.Z-rc.N)"
         type: boolean
@@ -81,10 +88,15 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.release-bot.outputs.token }}
           BOT: ${{ steps.release-bot.outputs.app-slug }}[bot]
+          BUMP: ${{ inputs.bump }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           git config user.name "$BOT"
           git config user.email "$(gh api "/users/$BOT" --jq .id)+$BOT@users.noreply.github.com"
-          uv run semantic-release version ${{ inputs.prerelease && '--as-prerelease' || '' }}
+          args=()
+          if [ "$BUMP" != auto ]; then args+=("--$BUMP"); fi
+          if [ "$PRERELEASE" = true ]; then args+=(--as-prerelease); fi
+          uv run semantic-release version "${args[@]}"
           uv run semantic-release publish
 
       - name: Keep the built distributions

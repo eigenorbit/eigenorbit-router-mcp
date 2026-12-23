@@ -1,8 +1,10 @@
 """The paid path: limits, confirmation, retries, lost answers. No test reaches the network."""
 
+import os
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 
 import pytest
 from mcp import Client
@@ -28,9 +30,17 @@ def run(a, quote, **changed):
     return a.call("run_job", **{key: quote[key] for key in keys} | changed)
 
 
+@contextmanager
+def record(tmp_path):
+    """The record of the runs, closed again: Windows does not delete an open file."""
+    path = tmp_path / "eigenorbit-router-mcp" / "runs.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        yield db
+
+
 def age(tmp_path, hours):
     """Move every stored run back in time."""
-    with sqlite3.connect(tmp_path / "eigenorbit-router-mcp" / "runs.db") as db:
+    with record(tmp_path) as db:
         db.execute(
             "UPDATE runs SET created = created - ?, reserved = reserved - ?",
             [hours * 3600] * 2,
@@ -438,15 +448,29 @@ def test_the_jobs_need_a_key(assistant, router):
         a.call("get_job", job_id="7f0c1a7e-3f5c-4f6e-9f43-0d6c3e0a1b2c")
 
 
-def test_the_state_file_is_private_and_drops_the_circuit_after_the_submit(
-    assistant, tmp_path
-):
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such file modes")
+def test_only_the_person_can_read_the_record(assistant, tmp_path):
     a = assistant()
     run(a, estimate(a))
     path = tmp_path / "eigenorbit-router-mcp" / "runs.db"
     assert path.stat().st_mode & 0o077 == 0
-    with sqlite3.connect(path) as db:
+
+
+def test_the_record_drops_the_circuit_once_the_job_exists(assistant, tmp_path):
+    a = assistant()
+    run(a, estimate(a))
+    with record(tmp_path) as db:
         assert db.execute("SELECT body FROM runs").fetchall() == [(None,)]
+
+
+def test_a_job_of_another_kind_has_no_counts(assistant, router):
+    a = assistant()
+    job_id = run(a, estimate(a))["job_id"]
+    (job,) = router.jobs.values()
+    job["method"] = "run"
+    out = a.call("get_job", job_id=job_id)
+    assert "counts" not in out
+    assert "job_page" in out["note"]
 
 
 def test_the_question_also_reaches_clients_of_the_older_protocol(assistant, router):
