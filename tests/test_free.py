@@ -1,5 +1,6 @@
 """What works with no key and costs nothing: simulation, the catalogue, public prices."""
 
+import os
 import subprocess
 import sys
 
@@ -7,6 +8,7 @@ import pytest
 from mcp import Client, StdioServerParameters
 
 from conftest import BELL, ToolFailed
+from eigenorbit_router_mcp.server import create_server
 from eigenorbit_router_mcp.settings import Settings
 
 
@@ -125,7 +127,7 @@ def test_starts_as_a_command_over_stdio(tmp_path):
 def test_a_bad_setting_is_explained_on_stderr():
     run = subprocess.run(
         [sys.executable, "-m", "eigenorbit_router_mcp.server"],
-        env={"EIGENORBIT_MCP_MAX_USD_PER_DAY": "lots"},
+        env={**os.environ, "EIGENORBIT_MCP_MAX_USD_PER_DAY": "lots"},
         capture_output=True,
         text=True,
         timeout=60,
@@ -133,3 +135,29 @@ def test_a_bad_setting_is_explained_on_stderr():
     assert run.returncode != 0
     assert "EIGENORBIT_MCP_MAX_USD_PER_DAY" in run.stderr
     assert "Traceback" not in run.stderr
+
+
+def test_a_router_url_that_would_send_the_key_in_clear_text_stops_the_server():
+    settings = Settings.from_env({"EIGENORBIT_ROUTER_URL": "http://router.example.com"})
+    with pytest.raises(SystemExit, match="EIGENORBIT_ROUTER_URL"):
+        create_server(settings)
+
+
+@pytest.mark.parametrize(
+    ("circuit", "shots", "message"),
+    [
+        (qasm(21, "h q;"), 10, "21 qubits"),
+        (qasm(2, "h q;"), 20_001, "1 to 20000 shots"),
+    ],
+)
+def test_refuses_what_does_not_fit_the_machine(assistant, circuit, shots, message):
+    with pytest.raises(ToolFailed, match=message):
+        assistant(api_key=None).call(
+            "estimate", qasm=circuit, device="braket/iqm_garnet", shots=shots
+        )
+
+
+def test_says_so_when_the_device_list_cannot_be_read(assistant, router):
+    router.devices = {"broken": {"id": "broken"}}
+    with pytest.raises(ToolFailed, match="cannot be read"):
+        assistant().call("list_devices")
