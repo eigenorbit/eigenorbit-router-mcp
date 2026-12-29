@@ -7,12 +7,12 @@
 | src/eigenorbit\_router\_mcp/\_\_init\_\_.py |        2 |        0 |        0 |        0 |    100% |           |
 | src/eigenorbit\_router\_mcp/\_text.py       |       13 |        0 |        0 |        0 |    100% |           |
 | src/eigenorbit\_router\_mcp/circuits.py     |       36 |        0 |        6 |        0 |    100% |           |
-| src/eigenorbit\_router\_mcp/devices.py      |       58 |        3 |       10 |        1 |     94% |23, 121-122 |
-| src/eigenorbit\_router\_mcp/jobs.py         |      276 |        8 |       86 |        8 |     96% |179, 188, 243, 296, 397, 410, 427-\>429, 436, 511 |
+| src/eigenorbit\_router\_mcp/devices.py      |      102 |        2 |       30 |        2 |     97% |121-\>123, 125-\>127, 194-195 |
+| src/eigenorbit\_router\_mcp/jobs.py         |      313 |        7 |      106 |        7 |     97% |195, 262, 319, 447, 460, 477-\>479, 486, 571 |
 | src/eigenorbit\_router\_mcp/runs.py         |       76 |        0 |        4 |        0 |    100% |           |
-| src/eigenorbit\_router\_mcp/server.py       |       53 |        2 |        2 |        1 |     95% |  175, 179 |
+| src/eigenorbit\_router\_mcp/server.py       |       53 |        2 |        2 |        1 |     95% |  192, 196 |
 | src/eigenorbit\_router\_mcp/settings.py     |       34 |        0 |        2 |        0 |    100% |           |
-| **TOTAL**                                   |  **548** |   **13** |  **110** |   **10** | **97%** |           |
+| **TOTAL**                                   |  **629** |   **11** |  **150** |   **10** | **97%** |           |
 
 
 ## Setup coverage badge
