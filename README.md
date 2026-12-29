@@ -81,7 +81,7 @@ Name a machine, or let the Router choose:
 > Run this circuit on the best machine within my limits.
 
 The Router compares the machines for your circuit and picks the one most likely to
-succeed. You see which one, its price and how the others compare before you say yes. The
+succeed; of nearly equal ones, the cheapest. You see which one, its price and how the others compare before you say yes. The
 expected success is an estimate from the error rates the vendors publish, and real
 results are usually worse. Comparing needs an API key.
 

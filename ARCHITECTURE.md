@@ -83,7 +83,8 @@ A value that is not a plain non-negative amount stops the server at start. It is
    Without it, the approval window of the client is the only question to the person.
 4. The server asks the Router for the price again. A changed price voids the confirmation.
 5. In one database transaction it checks both limits and reserves the amount. Then it submits. The request carries the
-   confirmed price as its limit, so the Router refuses the job if the price rose after step 4.
+   confirmed price as its limit, so the Router refuses the job if the price rose after step 4. That refusal does not
+   prove that a parallel call created no job, so the amount stays reserved.
 
 ### Retries
 

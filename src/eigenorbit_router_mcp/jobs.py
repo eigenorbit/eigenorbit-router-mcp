@@ -37,13 +37,13 @@ UTM = "utm_source=eigenorbit-router-mcp&utm_medium=mcp"
 # Refusals of a submit that prove there is no job under its idempotency key: the Router
 # promises never to give them to the retry of a job that exists. It does not promise that
 # for the device, the rate limit and the API key, so those refusals say nothing about an
-# earlier attempt whose answer was lost.
+# earlier attempt whose answer was lost. Nor does `price_limit_exceeded`: the Router checks
+# the price before it looks the key up for the last time, so a parallel call can win.
 NO_JOB = frozenset(
     {
         "insufficient_balance",
         "negative_balance",
         "key_budget_exceeded",
-        "price_limit_exceeded",
         "terms_not_accepted",
         "concurrency_limit_exceeded",
         "ibm_account_not_connected",
@@ -82,6 +82,11 @@ def _job(spec: CircuitSpec, shots: int) -> dict[str, Any]:
         "weights": [],
         "inputs": [],
     }
+
+
+def _billed_by_vendor(device: str, price: int) -> bool:
+    """By the vendor as well as by the price: one wrong price must not open IBM."""
+    return price == 0 or device.startswith("ibm/")
 
 
 def _older_than_valid(moment: float) -> bool:
@@ -155,7 +160,9 @@ class Jobs:
                 "price_usd": usd(price),
                 "limits": self._limits(),
                 "can_run": False,
-                "reason": " ".join(filter(None, [no_key, self._not_allowed(price)])),
+                "reason": " ".join(
+                    filter(None, [no_key, self._not_allowed(device, price)])
+                ),
             }
         body = {"device": device, **_job(spec, shots)}
         with self._tool_errors():
@@ -166,7 +173,7 @@ class Jobs:
             out["limits"] = self._limits()
             if self._terms_notice:
                 out["router_notice"] = self._terms_notice
-            reason = refusal or self._not_allowed(price)
+            reason = refusal or self._not_allowed(device, price)
             if not reason and self._runs.spent() + price > self._settings.max_per_day:
                 reason = self._over_daily_limit(price)
             if reason:
@@ -178,6 +185,8 @@ class Jobs:
                 price=price,
                 body=body | {"max_usd_micro": price},
             )
+        if bill := self._vendor_bill(device, price):
+            out["not_in_the_price"] = bill.strip()
         return out | {
             "can_run": True,
             "confirmation": confirmation,
@@ -209,7 +218,7 @@ class Jobs:
         return (
             f"Run a circuit of {circuit['n_qubits']} qubits and {len(circuit['gates'])} "
             f"gates on {run['device']} with {run['shots']} shots for "
-            f"${usd(run['price'])}?"
+            f"${usd(run['price'])}?{self._vendor_bill(run['device'], run['price'])}"
         )
 
     def run(
@@ -305,9 +314,13 @@ class Jobs:
         if not approved:
             self._runs.void(run["confirmation"])
             raise ToolError("The person did not approve this job, so nothing ran.")
-        if reason := self._not_allowed(run["price"]):
+        if reason := self._not_allowed(run["device"], run["price"]):
             raise ToolError(reason)
-        price, refusal, _ = self._quote(json.loads(run["body"]))
+        body = json.loads(run["body"])
+        if "max_usd_micro" not in body:  # estimated by an older version of this server
+            self._runs.void(run["confirmation"])
+            raise ToolError(f"This confirmation is out of date. {AGAIN}")
+        price, refusal, _ = self._quote(body)
         if price != run["price"]:
             self._runs.void(run["confirmation"])
             raise ToolError(f"The price has changed to ${usd(price)}. {AGAIN}")
@@ -326,8 +339,12 @@ class Jobs:
         )
         if _older_than_valid(run["reserved"]):
             raise ToolError(f"It is too late to repeat this run. {look}")
-        if reason := self._not_allowed(run["price"]):
+        if reason := self._not_allowed(run["device"], run["price"]):
             raise ToolError(f"{reason} {look}")
+        if "max_usd_micro" not in json.loads(run["body"]):
+            raise ToolError(
+                f"An older version of this server began this run, so it is not repeated. {look}"
+            )
         if self._runs.spent() > self._settings.max_per_day:  # this run is in it already
             raise ToolError(f"{self._over_daily_limit(run['price'])} {look}")
         with self._tool_errors(self._unclear(run)):
@@ -410,7 +427,7 @@ class Jobs:
             machines = compared(answer)
         for machine in machines:
             if machine.left_out is None and machine.price is not None:
-                machine.left_out = self._not_allowed(machine.price)
+                machine.left_out = self._not_allowed(machine.id, machine.price)
         picked = next((m.id for m in machines if m.left_out is None), None)
         return picked, [machine.describe() for machine in machines]
 
@@ -496,9 +513,19 @@ class Jobs:
             f"and {names.PER_DAY}",
         }
 
-    def _not_allowed(self, price: int) -> str | None:
-        """Why the settings forbid a job at this price, or None."""
-        if price == 0 and not self._settings.allow_ibm:
+    @staticmethod
+    def _vendor_bill(device: str, price: int) -> str:
+        """What to add to the price of a machine that the vendor bills."""
+        if not _billed_by_vendor(device, price):
+            return ""
+        return (
+            " The vendor bills your own account for the machine time. That is not in this "
+            "price, and your limits do not cover it."
+        )
+
+    def _not_allowed(self, device: str, price: int) -> str | None:
+        """Why the settings forbid a job on this machine at this price, or None."""
+        if _billed_by_vendor(device, price) and not self._settings.allow_ibm:
             return (
                 "The Router charges nothing for this machine, but the vendor bills the "
                 "person's own account for the time, and this server cannot see or limit "

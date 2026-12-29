@@ -111,7 +111,7 @@ def create_server(settings: Settings) -> MCPServer:
             str,
             Field(
                 description="A `device` from `list_devices`, or `auto` for the machine "
-                "most likely to succeed within the person's limits"
+                "the Router recommends within the person's limits"
             ),
         ],
         shots: Annotated[int, Field(ge=1)],
@@ -122,11 +122,14 @@ def create_server(settings: Settings) -> MCPServer:
         minutes. Show the person the machine, the shots and the price, and wait for their
         yes.
 
-        With `auto`, `device` in the answer is the machine that was picked, and `compared`
-        lists all of them, the best first. `expected_success` is the estimated chance that
-        one shot has no error, from the error rates vendors publish. Real results are
-        usually worse. Below 0.5 most shots are wrong: say so before a paid run. If the
-        person wants to pay less, estimate a cheaper machine from `compared` by name.
+        With `auto`, `device` in the answer is the machine that was picked: one that is
+        open now before one that is not, then the highest `expected_success`, and of
+        nearly equal ones the cheapest. `compared` lists all machines.
+        `expected_success` is the estimated chance that one shot has no error, from the
+        error rates vendors publish; real results are usually worse. Below 0.5 most shots
+        contain an error: say so before a paid run. If the person wants to pay less,
+        estimate a cheaper machine from `compared` by name. If the answer has
+        `not_in_the_price`, tell the person before they say yes.
         """
         spec, notes = circuits.read_circuit(qasm)
         return jobs.estimate(spec, device, shots) | {"notes": notes}

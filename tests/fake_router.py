@@ -77,7 +77,9 @@ class FakeRouter:
         self.billing = "settled"
         self.counts = {"00": 6, "11": 4}
         self.would_reject_reason = None
-        self.rises_at_submit = False  # the price passes the limit after the last estimate
+        self.rise = (
+            1  # what the price is multiplied by between the last estimate and a submit
+        )
         # device -> expected success, for the comparison; the others have no calibration
         self.success = {"braket/iqm_garnet": 0.9, "ibm/ibm_fez": 0.95}
         self.compared = (
@@ -98,11 +100,11 @@ class FakeRouter:
         cost = p["task_fee_usd_micro"] + body["shots"] * p["per_shot_usd_micro"]
         return -(-cost * (10_000 + p["markup_bps"]) // 10_000)
 
-    def over_limit(self, body):
+    def over_limit(self, body, rise=1):
         """By the list price: a test that replaces `price` gets a Router that holds more
         than it was asked to."""
         limit = body.get("max_usd_micro")
-        return limit is not None and FakeRouter.price(self, body) > limit
+        return limit is not None and FakeRouter.price(self, body) * rise > limit
 
     def recommend(self, body):
         """The Router's RecommendOut: who can run it, the best first, then the others."""
@@ -214,7 +216,7 @@ class FakeRouter:
                 if key in router.rejections:
                     return self._refuse(*router.rejections[key])
                 known = key in router.jobs
-                if not known and (router.rises_at_submit or router.over_limit(body)):
+                if not known and router.over_limit(body, router.rise):
                     return self._refuse(402, "price_limit_exceeded")
                 if not known:
                     job_id = str(uuid.uuid4())

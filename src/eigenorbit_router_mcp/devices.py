@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
@@ -128,6 +129,13 @@ class Compared:
         return out
 
 
+def _code(value: Any) -> str:
+    """A code of the Router, and nothing that reads as a sentence to the assistant."""
+    if isinstance(value, str) and re.fullmatch(r"[a-z][a-z_]{0,63}", value):
+        return value
+    return "unknown_reason"
+
+
 def compared(answer: dict[str, Any]) -> list[Compared]:
     """The machines of a recommendation, the best first. The Router puts the ones that can
     run the job before the others.
@@ -140,7 +148,9 @@ def compared(answer: dict[str, Any]) -> list[Compared]:
         machines = []
         for entry in answer["devices"]:
             price, success = entry["estimate_usd_micro"], entry["expected_success"]
-            if success is not None and not 0 <= float(success) <= 1:
+            if success is not None and not (
+                type(success) in (int, float) and 0 <= success <= 1
+            ):
                 raise ValueError("not a probability")
             reason, open_now = entry["skip_reason"], entry["available_now"]
             if reason is None and (price is None or success is None):
@@ -152,9 +162,12 @@ def compared(answer: dict[str, Any]) -> list[Compared]:
                     price=None if price is None else _int(price),
                     success=None if success is None else float(success),
                     open_now=open_now if isinstance(open_now, bool) else None,
-                    left_out=None if reason is None else outside(reason, 64),
+                    left_out=None if reason is None else _code(reason),
                 )
             )
+        can_run = [m.id for m in machines if m.left_out is None]
+        if answer["recommended"] != (can_run[0] if can_run else None):
+            raise ValueError("the choice is not the first machine that can run the job")
         return machines
     except (ValueError, KeyError, TypeError, AttributeError):
         raise RouterError("invalid_response", "the comparison is malformed") from None
