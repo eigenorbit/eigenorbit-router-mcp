@@ -28,6 +28,8 @@ When a circuit comes as OpenQASM 3, Qiskit, Cirq or in words, write it as OpenQA
 run that.
 To run on a real quantum machine: `list_devices`, then `estimate`, then show the person the
 machine, the shots and the price and wait for their yes, then `run_job`, then `get_job`.
+When the person names no machine, estimate with the device `auto`: the Router compares them
+for this circuit and picks one. Tell the person which, and how it compares.
 The spending limits are set by the person outside this conversation. No tool changes them:
 when a job is over a limit, say so and stop.
 In every result, qubit 0 is the leftmost bit. Qiskit writes it rightmost.
@@ -105,7 +107,13 @@ def create_server(settings: Settings) -> MCPServer:
     @mcp.tool(annotations=READS)
     def estimate(
         qasm: Qasm,
-        device: Annotated[str, Field(description="A `device` from `list_devices`")],
+        device: Annotated[
+            str,
+            Field(
+                description="A `device` from `list_devices`, or `auto` for the machine "
+                "the Router recommends within the person's limits"
+            ),
+        ],
         shots: Annotated[int, Field(ge=1)],
     ) -> dict[str, Any]:
         """Price a circuit on a real quantum machine. Costs nothing and runs nothing.
@@ -113,6 +121,15 @@ def create_server(settings: Settings) -> MCPServer:
         When the job may run, the answer has a `confirmation` for `run_job`, valid for 10
         minutes. Show the person the machine, the shots and the price, and wait for their
         yes.
+
+        With `auto`, `device` in the answer is the machine that was picked: one that is
+        open now before one that is not, then the highest `expected_success`, and of
+        nearly equal ones the cheapest. `compared` lists all machines.
+        `expected_success` is the estimated chance that one shot has no error, from the
+        error rates vendors publish; real results are usually worse. Below 0.5 most shots
+        contain an error: say so before a paid run. If the person wants to pay less,
+        estimate a cheaper machine from `compared` by name. If the answer has
+        `not_in_the_price`, tell the person before they say yes.
         """
         spec, notes = circuits.read_circuit(qasm)
         return jobs.estimate(spec, device, shots) | {"notes": notes}

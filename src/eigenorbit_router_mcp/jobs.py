@@ -27,29 +27,18 @@ from mcp.server.mcpserver.exceptions import ToolError
 from . import settings as names
 from ._text import outside, usd
 from .circuits import top_counts
-from .devices import METHOD, Machine, catalogue
+from .devices import AUTO, METHOD, Machine, catalogue, compared
 from .runs import VALID_SECONDS, OverDailyLimit, RecordError, Runs
 from .settings import Settings
 
 
 UTM = "utm_source=eigenorbit-router-mcp&utm_medium=mcp"
 
-# Refusals of a submit that prove there is no job under its idempotency key: the Router
-# promises never to give them to the retry of a job that exists. It does not promise that
-# for the device, the rate limit and the API key, so those refusals say nothing about an
-# earlier attempt whose answer was lost.
-NO_JOB = frozenset(
-    {
-        "insufficient_balance",
-        "negative_balance",
-        "key_budget_exceeded",
-        "terms_not_accepted",
-        "concurrency_limit_exceeded",
-        "ibm_account_not_connected",
-        "ibm_connection_invalid",
-        "device_access_restricted",
-    }
-)
+# Refusals of a submit that prove there is no job under its idempotency key, now or later:
+# the Router stores them under that key and answers every repeat with them. Any other
+# refusal is about one moment. A parallel call with the same key can create the job before
+# or after it, so the amount stays reserved.
+NO_JOB = frozenset({"insufficient_balance", "negative_balance"})
 # The page of the Router web app where the person can fix a refusal.
 FIX_PAGE = {
     "insufficient_balance": "balance",
@@ -69,6 +58,23 @@ def _same_request(run: sqlite3.Row, device: str, shots: int, price_usd: str) -> 
     except ArithmeticError:
         return False
     return (device, shots, price) == (run["device"], run["shots"], run["price"])
+
+
+def _job(spec: CircuitSpec, shots: int) -> dict[str, Any]:
+    """The request of a job, without its machine."""
+    return {
+        "method": METHOD,
+        "shots": shots,
+        "circuit_spec": circuit_spec_to_json(spec),
+        "observables": observables_to_json(all_z(spec.n_qubits)),
+        "weights": [],
+        "inputs": [],
+    }
+
+
+def _billed_by_vendor(device: str, price: int) -> bool:
+    """By the vendor as well as by the price: one wrong price must not open IBM."""
+    return price == 0 or device.startswith("ibm/")
 
 
 def _older_than_valid(moment: float) -> bool:
@@ -123,8 +129,18 @@ class Jobs:
         }
 
     def estimate(self, spec: CircuitSpec, device: str, shots: int) -> dict[str, Any]:
+        out: dict[str, Any] = {"device": device, "shots": shots, "qubits": spec.n_qubits}
+        if device == AUTO:
+            picked, out["compared"] = self._compare(spec, shots)
+            if picked is None:
+                return out | {
+                    "limits": self._limits(),
+                    "can_run": False,
+                    "reason": "No machine can run this circuit now within the limits: "
+                    "`compared` says why for each.",
+                }
+            out["device"] = device = picked
         machine = self._checked_machine(spec, device, shots)
-        out = {"device": device, "shots": shots, "qubits": spec.n_qubits}
         if self._settings.api_key is None:
             price = machine.price(shots)
             no_key = f"No API key: the person must set {names.API_KEY} for this server."
@@ -132,17 +148,11 @@ class Jobs:
                 "price_usd": usd(price),
                 "limits": self._limits(),
                 "can_run": False,
-                "reason": " ".join(filter(None, [no_key, self._not_allowed(price)])),
+                "reason": " ".join(
+                    filter(None, [no_key, self._not_allowed(device, price)])
+                ),
             }
-        body = {
-            "device": device,
-            "method": METHOD,
-            "shots": shots,
-            "circuit_spec": circuit_spec_to_json(spec),
-            "observables": observables_to_json(all_z(spec.n_qubits)),
-            "weights": [],
-            "inputs": [],
-        }
+        body = {"device": device, **_job(spec, shots)}
         with self._tool_errors():
             price, refusal, balance = self._quote(body)
             out["price_usd"] = usd(price)
@@ -151,14 +161,20 @@ class Jobs:
             out["limits"] = self._limits()
             if self._terms_notice:
                 out["router_notice"] = self._terms_notice
-            reason = refusal or self._not_allowed(price)
+            reason = refusal or self._not_allowed(device, price)
             if not reason and self._runs.spent() + price > self._settings.max_per_day:
                 reason = self._over_daily_limit(price)
             if reason:
                 return out | {"can_run": False, "reason": reason}
+            # The Router refuses the job itself if its price has risen by then.
             confirmation = self._runs.add(
-                device=device, shots=shots, price=price, body=body
+                device=device,
+                shots=shots,
+                price=price,
+                body=body | {"max_usd_micro": price},
             )
+        if bill := self._vendor_bill(device, price):
+            out["not_in_the_price"] = bill.strip()
         return out | {
             "can_run": True,
             "confirmation": confirmation,
@@ -186,11 +202,14 @@ class Jobs:
             or not _same_request(run, device, shots, price_usd)
         ):
             return None
-        circuit = json.loads(run["body"])["circuit_spec"]
+        body = json.loads(run["body"])
+        if "max_usd_micro" not in body:  # `run` refuses it: see `_check_first_submit`
+            return None
+        circuit = body["circuit_spec"]
         return (
             f"Run a circuit of {circuit['n_qubits']} qubits and {len(circuit['gates'])} "
             f"gates on {run['device']} with {run['shots']} shots for "
-            f"${usd(run['price'])}?"
+            f"${usd(run['price'])}?{self._vendor_bill(run['device'], run['price'])}"
         )
 
     def run(
@@ -286,9 +305,13 @@ class Jobs:
         if not approved:
             self._runs.void(run["confirmation"])
             raise ToolError("The person did not approve this job, so nothing ran.")
-        if reason := self._not_allowed(run["price"]):
+        if reason := self._not_allowed(run["device"], run["price"]):
             raise ToolError(reason)
-        price, refusal, _ = self._quote(json.loads(run["body"]))
+        body = json.loads(run["body"])
+        if "max_usd_micro" not in body:  # estimated by an older version of this server
+            self._runs.void(run["confirmation"])
+            raise ToolError(f"This confirmation is out of date. {AGAIN}")
+        price, refusal, _ = self._quote(body)
         if price != run["price"]:
             self._runs.void(run["confirmation"])
             raise ToolError(f"The price has changed to ${usd(price)}. {AGAIN}")
@@ -307,8 +330,12 @@ class Jobs:
         )
         if _older_than_valid(run["reserved"]):
             raise ToolError(f"It is too late to repeat this run. {look}")
-        if reason := self._not_allowed(run["price"]):
+        if reason := self._not_allowed(run["device"], run["price"]):
             raise ToolError(f"{reason} {look}")
+        if "max_usd_micro" not in json.loads(run["body"]):
+            raise ToolError(
+                f"An older version of this server began this run, so it is not repeated. {look}"
+            )
         if self._runs.spent() > self._settings.max_per_day:  # this run is in it already
             raise ToolError(f"{self._over_daily_limit(run['price'])} {look}")
         with self._tool_errors(self._unclear(run)):
@@ -371,6 +398,29 @@ class Jobs:
         )
 
     # The Router
+
+    def _compare(
+        self, spec: CircuitSpec, shots: int
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """The best machine the limits allow, or None, and how all of them compare."""
+        if self._settings.api_key is None:
+            raise ToolError(
+                "Comparing the machines needs an API key: the person must set "
+                f"{names.API_KEY} for this server. Without it, name a `device` from "
+                "`list_devices`."
+            )
+        with self._tool_errors():
+            left = self._settings.max_per_day - self._runs.spent()
+            answer = self._router.recommend(
+                _job(spec, shots)
+                | {"max_usd_micro": max(0, min(self._settings.max_per_job, left))}
+            )
+            machines = compared(answer)
+        for machine in machines:
+            if machine.left_out is None and machine.price is not None:
+                machine.left_out = self._not_allowed(machine.id, machine.price)
+        picked = next((m.id for m in machines if m.left_out is None), None)
+        return picked, [machine.describe() for machine in machines]
 
     def _checked_machine(self, spec: CircuitSpec, device: str, shots: int) -> Machine:
         """The machine `device`, once the circuit and the shots fit it."""
@@ -454,13 +504,23 @@ class Jobs:
             f"and {names.PER_DAY}",
         }
 
-    def _not_allowed(self, price: int) -> str | None:
-        """Why the settings forbid a job at this price, or None."""
-        if price == 0 and not self._settings.allow_ibm:
+    @staticmethod
+    def _vendor_bill(device: str, price: int) -> str:
+        """What to add to the price of a machine that the vendor bills."""
+        if not _billed_by_vendor(device, price):
+            return ""
+        return (
+            " The vendor may bill your own account for the machine time. That is not in "
+            "this price, and your limits do not cover it."
+        )
+
+    def _not_allowed(self, device: str, price: int) -> str | None:
+        """Why the settings forbid a job on this machine at this price, or None."""
+        if _billed_by_vendor(device, price) and not self._settings.allow_ibm:
             return (
-                "The Router charges nothing for this machine, but the vendor bills the "
-                "person's own account for the time, and this server cannot see or limit "
-                f"that. The person can allow it with {names.ALLOW_IBM}=1."
+                "The vendor may bill the person's own account for the time on this "
+                "machine, and this server cannot see or limit that. The person can allow "
+                f"it with {names.ALLOW_IBM}=1."
             )
         if price > self._settings.max_per_job:
             return (

@@ -77,6 +77,14 @@ class FakeRouter:
         self.billing = "settled"
         self.counts = {"00": 6, "11": 4}
         self.would_reject_reason = None
+        self.rise = (
+            1  # what the price is multiplied by between the last estimate and a submit
+        )
+        # device -> expected success, for the comparison; the others have no calibration
+        self.success = {"braket/iqm_garnet": 0.9, "ibm/ibm_fez": 0.95}
+        self.compared = (
+            None  # a whole answer to a comparison, instead of the computed one
+        )
         self.terms_notice = None  # the EO-Terms-Notice header of an estimate
         self.lose_answers = 0  # drop the connection after creating the job
         self.corrupt_answers = 0  # answer with a body that cannot be decompressed
@@ -91,6 +99,46 @@ class FakeRouter:
             return 90_000
         cost = p["task_fee_usd_micro"] + body["shots"] * p["per_shot_usd_micro"]
         return -(-cost * (10_000 + p["markup_bps"]) // 10_000)
+
+    def over_limit(self, body, rise=1):
+        """By the list price: a test that replaces `price` gets a Router that holds more
+        than it was asked to."""
+        limit = body.get("max_usd_micro")
+        return limit is not None and FakeRouter.price(self, body) * rise > limit
+
+    def recommend(self, body):
+        """The Router's RecommendOut: who can run it, the best first, then the others."""
+        entries = []
+        for id, device in sorted(self.devices.items()):
+            if device["kind"] != "qpu":
+                continue
+            job = body | {"device": id}
+            skip = None
+            if device["status"] != "online":
+                skip = "device_unavailable"
+            elif self.over_limit(job):
+                skip = "price_limit_exceeded"
+            elif id not in self.success:
+                skip = "no_calibration"
+            entries.append(
+                {
+                    "device": id,
+                    "name": device["name"],
+                    "estimate_usd_micro": self.price(job),
+                    "expected_success": None if skip else self.success[id],
+                    "calibrated_at": None if skip else "2026-12-29T05:12:40Z",
+                    "available_now": device["available_now"],
+                    "skip_reason": skip,
+                }
+            )
+        entries.sort(
+            key=lambda e: (e["skip_reason"] is not None, -(e["expected_success"] or 0))
+        )
+        best = entries[0]
+        return {
+            "recommended": None if best["skip_reason"] else best["device"],
+            "devices": entries,
+        }
 
     def __enter__(self):
         router = self
@@ -125,6 +173,9 @@ class FakeRouter:
                     return self._send(200, {"devices": list(router.devices.values())})
                 if self.headers.get("Authorization") != f"Bearer {router.key}":
                     return self._refuse(401, "unauthenticated")
+                if self.path == "/v1/jobs/recommend":
+                    router.asked = body
+                    return self._send(200, router.compared or router.recommend(body))
                 if self.path == "/v1/jobs/estimate":
                     total = router.price(body)
                     vendor = total * 5 // 6
@@ -139,7 +190,12 @@ class FakeRouter:
                             "fee_usd_micro": total - vendor,
                             "price_version": "v@1",
                             "available_usd_micro": 50_000_000,
-                            "would_reject_reason": router.would_reject_reason,
+                            "would_reject_reason": router.would_reject_reason
+                            or (
+                                "price_limit_exceeded"
+                                if router.over_limit(body)
+                                else None
+                            ),
                         },
                         {"EO-Terms-Notice": router.terms_notice}
                         if router.terms_notice
@@ -160,6 +216,8 @@ class FakeRouter:
                 if key in router.rejections:
                     return self._refuse(*router.rejections[key])
                 known = key in router.jobs
+                if not known and router.over_limit(body, router.rise):
+                    return self._refuse(402, "price_limit_exceeded")
                 if not known:
                     job_id = str(uuid.uuid4())
                     router.bodies[job_id] = body

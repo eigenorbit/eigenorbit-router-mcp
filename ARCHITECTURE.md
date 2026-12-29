@@ -20,7 +20,7 @@ through EigenOrbit Router within a spending limit the assistant cannot change.
 **A separate package, `eigenorbit-router-mcp`, not an extra of `eigenorbit-router-client`.** It installs with one word
 (`uvx eigenorbit-router-mcp`), and the MCP SDK, which releases often, stays out of the dependencies of the library that
 people import in their own code. The cost is that this package uses `RouterHttpClient`, which the client does not export,
-so the dependency is pinned to `>=0.4.1,<0.5`.
+so the dependency is pinned to `>=0.5,<0.6`.
 
 **Circuits come in as OpenQASM 2.0 text.** Assistants write it well, Qiskit and PennyLane export it, and reading it runs
 no code. Python source is not accepted: that would mean executing what the model wrote.
@@ -35,6 +35,12 @@ estimate, so no limit could hold there. They are refused. The local simulator is
 person's own IBM account for the quantum time, and this server can neither see nor cap that. The rule is general: a job
 the Router prices at $0 needs `EIGENORBIT_MCP_ALLOW_IBM=1`.
 
+**`auto` is a machine name, not a new tool.** `estimate` with the device `auto` asks the Router to compare the machines
+for the circuit, takes the first one the person's settings allow, and goes on as if that machine had been named. The
+confirmation, the question and the run are for that one machine, so nothing about a paid run changes. The Router gets
+the person's own limits. A lower amount named in the conversation is not a parameter, because no tool takes a limit: the
+assistant sees every price in `compared` and can estimate another machine.
+
 **Photonic machines are not listed.** They do not run OpenQASM circuits.
 
 ## Tools
@@ -43,7 +49,7 @@ the Router prices at $0 needs `EIGENORBIT_MCP_ALLOW_IBM=1`.
 |---|---|---|---|
 | `simulate` | `qasm`, `shots` | no | Counts from the local simulator, up to 22 qubits. Free. |
 | `list_devices` | none | no | Machines with status, size, shot range and price, and the limits |
-| `estimate` | `qasm`, `device`, `shots` | for a confirmation | The price; with a key and within the limits, also a confirmation |
+| `estimate` | `qasm`, `device` (or `auto`), `shots` | for `auto` and for a confirmation | The price; with a key and within the limits, also a confirmation |
 | `run_job` | `confirmation`, `device`, `shots`, `price_usd` | yes | The job ID, at once. Does not wait for the machine. |
 | `get_job` | `job_id`, `wait_seconds` (0 to 50) | yes | Status, cost, and the counts when the job is complete |
 | `cancel_job` | `job_id` | yes | The status after the request |
@@ -76,7 +82,9 @@ A value that is not a plain non-negative amount stops the server at start. It is
 3. If the client supports elicitation, the server asks the person directly. The model cannot answer for them.
    Without it, the approval window of the client is the only question to the person.
 4. The server asks the Router for the price again. A changed price voids the confirmation.
-5. In one database transaction it checks both limits and reserves the amount. Then it submits.
+5. In one database transaction it checks both limits and reserves the amount. Then it submits. The request carries the
+   confirmed price as its limit, so the Router refuses the job if the price rose after step 4. That refusal does not
+   prove that a parallel call created no job, so the amount stays reserved.
 
 ### Retries
 
@@ -90,8 +98,9 @@ Router for the same job.
 - A retry can create the job if the first submit never arrived. So it is allowed for 10 minutes after the reservation,
   within the limits, and only if the price has not risen. After that the server submits nothing: the job may exist, and
   the person looks for it in the web app.
-- The reservation is dropped only when the Router's refusal proves that there is no job. A refusal such as
-  `device_unavailable` does not: the contract does not say that the Router looks up the key before it checks the device.
+- The reservation is dropped only when the Router's refusal proves that there is no job and never will be: a refusal for
+  the balance, which the Router stores under the key. Any other refusal is about one moment, and a parallel call with the
+  same key can create the job before or after it. The same call can be repeated for 10 minutes.
 - If the Router holds more than the confirmed price, the job is cancelled. Until that has worked, the run stays an error
   and the higher amount counts.
 
