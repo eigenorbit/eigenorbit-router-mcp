@@ -161,6 +161,8 @@ def test_a_run_of_an_older_version_without_a_limit_is_not_submitted(
 ):
     a = assistant()
     quote = estimate(a)
+    seen = []
+    a = assistant(elicit=answering([], seen))  # a question would fail: nobody answers
     with record(tmp_path) as db:
         db.execute("UPDATE runs SET body = json_remove(body, '$.max_usd_micro')")
         if reserved:
@@ -170,6 +172,7 @@ def test_a_run_of_an_older_version_without_a_limit_is_not_submitted(
         run(a, quote)
 
     assert router.submits == []
+    assert seen == []
 
 
 def test_a_price_on_an_ibm_machine_does_not_open_it(assistant, router):
@@ -185,10 +188,10 @@ def test_the_person_hears_that_the_vendor_bills_them(assistant, router):
     decline = answering([ElicitResult(action="decline")], seen)
     a = assistant(allow_ibm=True, elicit=decline)
     quote = estimate(a, device="auto")
-    assert "vendor bills" in quote["not_in_the_price"]
+    assert "vendor may bill" in quote["not_in_the_price"]
     with pytest.raises(ToolFailed):
         run(a, quote)
-    assert "for $0.00? The vendor bills your own account" in seen[0]
+    assert "for $0.00? The vendor may bill your own account" in seen[0]
     assert "not_in_the_price" not in estimate(a)
 
 
@@ -198,6 +201,38 @@ def test_a_choice_that_contradicts_the_comparison_is_refused(assistant, router):
         router.compared = answer | {"recommended": wrong}
         with pytest.raises(ToolFailed, match="invalid_response"):
             estimate(assistant(allow_ibm=True), device="auto")
+
+
+def test_a_machine_listed_twice_is_refused(assistant, router):
+    answer = router.recommend({"shots": 10, "max_usd_micro": 10**9})
+    again = answer["devices"][0] | {"skip_reason": "no_calibration"}
+    router.compared = answer | {"devices": [*answer["devices"], again]}
+    with pytest.raises(ToolFailed, match="invalid_response"):
+        estimate(assistant(allow_ibm=True), device="auto")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "concurrency_limit_exceeded",
+        "key_budget_exceeded",
+        "price_limit_exceeded",
+        "terms_not_accepted",
+        "ibm_connection_invalid",
+    ],
+)
+def test_a_refusal_of_one_moment_keeps_the_amount_reserved(
+    assistant, router, tmp_path, code
+):
+    """A parallel call with the same key may have created the job, or still may."""
+    a = assistant(per_day="0.60")
+    quote = estimate(a)
+    router.refuse_submit = (409, code)
+    with pytest.raises(ToolFailed, match="may exist"):
+        run(a, quote)
+    router.refuse_submit = None
+    assert estimate(a)["can_run"] is False
+    assert run(a, quote)["job_id"] in router.bodies  # the same run can still be repeated
 
 
 def test_a_reason_that_is_a_sentence_does_not_reach_the_assistant(assistant, router):

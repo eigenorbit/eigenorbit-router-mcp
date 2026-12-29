@@ -98,8 +98,9 @@ Router for the same job.
 - A retry can create the job if the first submit never arrived. So it is allowed for 10 minutes after the reservation,
   within the limits, and only if the price has not risen. After that the server submits nothing: the job may exist, and
   the person looks for it in the web app.
-- The reservation is dropped only when the Router's refusal proves that there is no job. A refusal such as
-  `device_unavailable` does not: the contract does not say that the Router looks up the key before it checks the device.
+- The reservation is dropped only when the Router's refusal proves that there is no job and never will be: a refusal for
+  the balance, which the Router stores under the key. Any other refusal is about one moment, and a parallel call with the
+  same key can create the job before or after it. The same call can be repeated for 10 minutes.
 - If the Router holds more than the confirmed price, the job is cancelled. Until that has worked, the run stays an error
   and the higher amount counts.
 

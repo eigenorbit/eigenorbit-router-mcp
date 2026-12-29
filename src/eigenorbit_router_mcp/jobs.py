@@ -34,23 +34,11 @@ from .settings import Settings
 
 UTM = "utm_source=eigenorbit-router-mcp&utm_medium=mcp"
 
-# Refusals of a submit that prove there is no job under its idempotency key: the Router
-# promises never to give them to the retry of a job that exists. It does not promise that
-# for the device, the rate limit and the API key, so those refusals say nothing about an
-# earlier attempt whose answer was lost. Nor does `price_limit_exceeded`: the Router checks
-# the price before it looks the key up for the last time, so a parallel call can win.
-NO_JOB = frozenset(
-    {
-        "insufficient_balance",
-        "negative_balance",
-        "key_budget_exceeded",
-        "terms_not_accepted",
-        "concurrency_limit_exceeded",
-        "ibm_account_not_connected",
-        "ibm_connection_invalid",
-        "device_access_restricted",
-    }
-)
+# Refusals of a submit that prove there is no job under its idempotency key, now or later:
+# the Router stores them under that key and answers every repeat with them. Any other
+# refusal is about one moment. A parallel call with the same key can create the job before
+# or after it, so the amount stays reserved.
+NO_JOB = frozenset({"insufficient_balance", "negative_balance"})
 # The page of the Router web app where the person can fix a refusal.
 FIX_PAGE = {
     "insufficient_balance": "balance",
@@ -214,7 +202,10 @@ class Jobs:
             or not _same_request(run, device, shots, price_usd)
         ):
             return None
-        circuit = json.loads(run["body"])["circuit_spec"]
+        body = json.loads(run["body"])
+        if "max_usd_micro" not in body:  # `run` refuses it: see `_check_first_submit`
+            return None
+        circuit = body["circuit_spec"]
         return (
             f"Run a circuit of {circuit['n_qubits']} qubits and {len(circuit['gates'])} "
             f"gates on {run['device']} with {run['shots']} shots for "
@@ -519,17 +510,17 @@ class Jobs:
         if not _billed_by_vendor(device, price):
             return ""
         return (
-            " The vendor bills your own account for the machine time. That is not in this "
-            "price, and your limits do not cover it."
+            " The vendor may bill your own account for the machine time. That is not in "
+            "this price, and your limits do not cover it."
         )
 
     def _not_allowed(self, device: str, price: int) -> str | None:
         """Why the settings forbid a job on this machine at this price, or None."""
         if _billed_by_vendor(device, price) and not self._settings.allow_ibm:
             return (
-                "The Router charges nothing for this machine, but the vendor bills the "
-                "person's own account for the time, and this server cannot see or limit "
-                f"that. The person can allow it with {names.ALLOW_IBM}=1."
+                "The vendor may bill the person's own account for the time on this "
+                "machine, and this server cannot see or limit that. The person can allow "
+                f"it with {names.ALLOW_IBM}=1."
             )
         if price > self._settings.max_per_job:
             return (

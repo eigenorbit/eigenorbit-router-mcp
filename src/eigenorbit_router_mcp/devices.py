@@ -165,6 +165,8 @@ def compared(answer: dict[str, Any]) -> list[Compared]:
                     left_out=None if reason is None else _code(reason),
                 )
             )
+        if len({m.id for m in machines}) != len(machines):
+            raise ValueError("a machine is listed twice")
         can_run = [m.id for m in machines if m.left_out is None]
         if answer["recommended"] != (can_run[0] if can_run else None):
             raise ValueError("the choice is not the first machine that can run the job")
