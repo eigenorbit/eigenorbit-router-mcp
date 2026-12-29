@@ -27,7 +27,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from . import settings as names
 from ._text import outside, usd
 from .circuits import top_counts
-from .devices import METHOD, Machine, catalogue
+from .devices import AUTO, METHOD, Machine, catalogue, compared
 from .runs import VALID_SECONDS, OverDailyLimit, RecordError, Runs
 from .settings import Settings
 
@@ -43,6 +43,7 @@ NO_JOB = frozenset(
         "insufficient_balance",
         "negative_balance",
         "key_budget_exceeded",
+        "price_limit_exceeded",
         "terms_not_accepted",
         "concurrency_limit_exceeded",
         "ibm_account_not_connected",
@@ -69,6 +70,18 @@ def _same_request(run: sqlite3.Row, device: str, shots: int, price_usd: str) -> 
     except ArithmeticError:
         return False
     return (device, shots, price) == (run["device"], run["shots"], run["price"])
+
+
+def _job(spec: CircuitSpec, shots: int) -> dict[str, Any]:
+    """The request of a job, without its machine."""
+    return {
+        "method": METHOD,
+        "shots": shots,
+        "circuit_spec": circuit_spec_to_json(spec),
+        "observables": observables_to_json(all_z(spec.n_qubits)),
+        "weights": [],
+        "inputs": [],
+    }
 
 
 def _older_than_valid(moment: float) -> bool:
@@ -123,8 +136,18 @@ class Jobs:
         }
 
     def estimate(self, spec: CircuitSpec, device: str, shots: int) -> dict[str, Any]:
+        out: dict[str, Any] = {"device": device, "shots": shots, "qubits": spec.n_qubits}
+        if device == AUTO:
+            picked, out["compared"] = self._compare(spec, shots)
+            if picked is None:
+                return out | {
+                    "limits": self._limits(),
+                    "can_run": False,
+                    "reason": "No machine can run this circuit now within the limits: "
+                    "`compared` says why for each.",
+                }
+            out["device"] = device = picked
         machine = self._checked_machine(spec, device, shots)
-        out = {"device": device, "shots": shots, "qubits": spec.n_qubits}
         if self._settings.api_key is None:
             price = machine.price(shots)
             no_key = f"No API key: the person must set {names.API_KEY} for this server."
@@ -134,15 +157,7 @@ class Jobs:
                 "can_run": False,
                 "reason": " ".join(filter(None, [no_key, self._not_allowed(price)])),
             }
-        body = {
-            "device": device,
-            "method": METHOD,
-            "shots": shots,
-            "circuit_spec": circuit_spec_to_json(spec),
-            "observables": observables_to_json(all_z(spec.n_qubits)),
-            "weights": [],
-            "inputs": [],
-        }
+        body = {"device": device, **_job(spec, shots)}
         with self._tool_errors():
             price, refusal, balance = self._quote(body)
             out["price_usd"] = usd(price)
@@ -156,8 +171,12 @@ class Jobs:
                 reason = self._over_daily_limit(price)
             if reason:
                 return out | {"can_run": False, "reason": reason}
+            # The Router refuses the job itself if its price has risen by then.
             confirmation = self._runs.add(
-                device=device, shots=shots, price=price, body=body
+                device=device,
+                shots=shots,
+                price=price,
+                body=body | {"max_usd_micro": price},
             )
         return out | {
             "can_run": True,
@@ -371,6 +390,29 @@ class Jobs:
         )
 
     # The Router
+
+    def _compare(
+        self, spec: CircuitSpec, shots: int
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        """The best machine the limits allow, or None, and how all of them compare."""
+        if self._settings.api_key is None:
+            raise ToolError(
+                "Comparing the machines needs an API key: the person must set "
+                f"{names.API_KEY} for this server. Without it, name a `device` from "
+                "`list_devices`."
+            )
+        with self._tool_errors():
+            left = self._settings.max_per_day - self._runs.spent()
+            answer = self._router.recommend(
+                _job(spec, shots)
+                | {"max_usd_micro": max(0, min(self._settings.max_per_job, left))}
+            )
+            machines = compared(answer)
+        for machine in machines:
+            if machine.left_out is None and machine.price is not None:
+                machine.left_out = self._not_allowed(machine.price)
+        picked = next((m.id for m in machines if m.left_out is None), None)
+        return picked, [machine.describe() for machine in machines]
 
     def _checked_machine(self, spec: CircuitSpec, device: str, shots: int) -> Machine:
         """The machine `device`, once the circuit and the shots fit it."""

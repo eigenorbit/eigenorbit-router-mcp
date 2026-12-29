@@ -8,14 +8,16 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from eigenorbit_router_client import RouterConfig
+from eigenorbit_router_client import RouterConfig, RouterError
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__
-from ._text import outside
+from ._text import outside, usd
 
 
 METHOD = "sample"
+# The `device` that lets the Router choose the machine.
+AUTO = "auto"
 
 
 def _int(value: Any) -> int:
@@ -100,6 +102,62 @@ class Machine:
             if task or shot
             else "no Router charge; the vendor bills your own account",
         }
+
+
+@dataclass
+class Compared:
+    """A machine as the Router compared it for one circuit."""
+
+    id: str
+    name: str
+    price: int | None  # micro-USD
+    success: float | None  # the chance of a shot without an error, 0 to 1
+    open_now: bool | None
+    left_out: str | None  # why it cannot be the choice
+
+    def describe(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"device": self.id, "name": self.name}
+        if self.price is not None:
+            out["price_usd"] = usd(self.price)
+        if self.success is not None:
+            out["expected_success"] = self.success
+        if self.open_now is not None:
+            out["open_now"] = self.open_now
+        if self.left_out is not None:
+            out["left_out"] = self.left_out
+        return out
+
+
+def compared(answer: dict[str, Any]) -> list[Compared]:
+    """The machines of a recommendation, the best first. The Router puts the ones that can
+    run the job before the others.
+
+    Raises:
+        RouterError: The answer is malformed. A comparison with a hole in it would choose
+            the wrong machine, so no entry is skipped.
+    """
+    try:
+        machines = []
+        for entry in answer["devices"]:
+            price, success = entry["estimate_usd_micro"], entry["expected_success"]
+            if success is not None and not 0 <= float(success) <= 1:
+                raise ValueError("not a probability")
+            reason, open_now = entry["skip_reason"], entry["available_now"]
+            if reason is None and (price is None or success is None):
+                raise ValueError("a machine to choose has no price or no success")
+            machines.append(
+                Compared(
+                    id=RouterConfig(device=entry["device"]).device,
+                    name=outside(entry["name"], 64),
+                    price=None if price is None else _int(price),
+                    success=None if success is None else float(success),
+                    open_now=open_now if isinstance(open_now, bool) else None,
+                    left_out=None if reason is None else outside(reason, 64),
+                )
+            )
+        return machines
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise RouterError("invalid_response", "the comparison is malformed") from None
 
 
 def catalogue(base_url: str) -> dict[str, Machine]:

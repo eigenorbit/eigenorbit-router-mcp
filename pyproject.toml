@@ -38,7 +38,7 @@ dependencies = [
     # 1.5 is the first version with eigenkit.interop, the OpenQASM reader.
     "eigenkit>=1.5,<2",
     # RouterHttpClient is not exported, so a new minor version must not install.
-    "eigenorbit-router-client>=0.4.1,<0.5",
+    "eigenorbit-router-client>=0.5,<0.6",
     "httpx>=0.28,<1",
     "mcp>=2.3,<3",
     "numpy>=2.4,<3",

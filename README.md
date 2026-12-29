@@ -76,6 +76,15 @@ IQM Garnet.
 
 ## Run on a quantum computer
 
+Name a machine, or let the Router choose:
+
+> Run this circuit on the best machine within my limits.
+
+The Router compares the machines for your circuit and picks the one most likely to
+succeed. You see which one, its price and how the others compare before you say yes. The
+expected success is an estimate from the error rates the vendors publish, and real
+results are usually worse. Comparing needs an API key.
+
 Paid jobs are off until you turn them on:
 
 1. Create an API key on the
@@ -110,7 +119,7 @@ In the other clients, add the same variables as `"env": {...}` next to `"args"`.
 |---|---|---|
 | `simulate` | Runs a circuit of up to 22 qubits on your computer | free |
 | `list_devices` | Lists the quantum computers with status, size and price | free |
-| `estimate` | Prices a circuit on a machine and returns a confirmation | free |
+| `estimate` | Prices a circuit on a machine, or picks the best one, and returns a confirmation | free |
 | `run_job` | Runs an estimated job | **paid** |
 | `get_job` | Returns the status, the cost and the counts | free |
 | `cancel_job` | Asks to cancel a job | free |
